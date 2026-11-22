@@ -64,9 +64,9 @@ std::unique_ptr<femus::basis> MakeBasis(GeomElType geometry, FEOrder family = SE
   return std::unique_ptr<femus::basis>(new femus::WedgeBiquadratic);
 }
 
-std::string GeometryName(GeomElType geometry) {
-  const std::string names[6] = {"HEX27", "TET15", "WEDGE21", "QUAD9", "TRI7", "LINE3"};
-  return names[static_cast<unsigned>(geometry)];
+std::string GeometryName(GeomElType geometry, FEOrder family = SECOND) {
+  const std::string names[6] = {"HEX","TET","WEDGE","QUAD","TRI","LINE"};
+  return names[static_cast<unsigned>(geometry)]+std::to_string(CutFemLevelSetData::NodalCount(geometry,family));
 }
 unsigned Dimension(GeomElType geometry) {
   return geometry == LINE ? 1U : (geometry == QUAD || geometry == TRI ? 2U : 3U);
@@ -99,12 +99,12 @@ long double ReferenceValue(const femus::basis& basis, const std::vector<double>&
   return derivative >= 0 && TensorAxis(basis,static_cast<unsigned>(derivative)) ? 2*result : result;
 }
 
-void TestReconstruction(unsigned cases, unsigned points, std::mt19937& random) {
+void TestReconstruction(unsigned cases, unsigned points, std::mt19937& random, FEOrder family = SECOND) {
   const GeomElType elements[6] = {LINE, QUAD, TRI, HEX, TET, WEDGE};
   std::uniform_real_distribution<double> value(-2, 2);
   for(GeomElType geometry : elements) {
-    currentCheck = "reconstruction " + GeometryName(geometry);
-    std::unique_ptr<femus::basis> basis = MakeBasis(geometry);
+    currentCheck = "reconstruction " + GeometryName(geometry,family);
+    std::unique_ptr<femus::basis> basis = MakeBasis(geometry,family);
     for(unsigned test = 0; test < cases; ++test) {
       std::vector<double> nodal(basis->_nc);
       for(double& coefficient : nodal) coefficient = value(random);
@@ -148,12 +148,12 @@ void TestReconstruction(unsigned cases, unsigned points, std::mt19937& random) {
   }
 }
 
-void TestRestrictions(unsigned cases, unsigned points, std::mt19937& random) {
+void TestRestrictions(unsigned cases, unsigned points, std::mt19937& random, FEOrder family = SECOND) {
   const GeomElType elements[5] = {QUAD, TRI, HEX, TET, WEDGE};
   std::uniform_real_distribution<double> value(-1, 1), position(0.02, 0.98);
   for(GeomElType geometry : elements) {
-    currentCheck = "restriction " + GeometryName(geometry);
-    std::unique_ptr<femus::basis> basis = MakeBasis(geometry);
+    currentCheck = "restriction " + GeometryName(geometry,family);
+    std::unique_ptr<femus::basis> basis = MakeBasis(geometry,family);
     for(unsigned test = 0; test < cases; ++test) {
       std::vector<double> nodal(basis->_nc);
       for(double& coefficient : nodal) coefficient = value(random);
@@ -219,12 +219,19 @@ long double ReferenceSecondDerivative(const femus::basis& basis, const std::vect
   return result*(TensorAxis(basis,first) ? 2 : 1)*(TensorAxis(basis,second) ? 2 : 1);
 }
 
-void TestSecondDerivatives(unsigned cases, std::mt19937& random) {
+long double LinearFamilySecondDerivative(const femus::basis& basis, const std::vector<double>& nodal, const std::vector<long double>& point, unsigned first, unsigned second) {
+  std::vector<long double> low = point, high = point;
+  low[second] = 0;
+  high[second] = 1;
+  return ReferenceValue(basis,nodal,high,first)-ReferenceValue(basis,nodal,low,first);
+}
+
+void TestSecondDerivatives(unsigned cases, std::mt19937& random, FEOrder family = SECOND) {
   const GeomElType elements[6] = {LINE, QUAD, TRI, HEX, TET, WEDGE};
   std::uniform_real_distribution<double> value(-1, 1);
   for(GeomElType geometry : elements) {
-    currentCheck = "second derivatives " + GeometryName(geometry);
-    std::unique_ptr<femus::basis> basis = MakeBasis(geometry);
+    currentCheck = "second derivatives " + GeometryName(geometry,family);
+    std::unique_ptr<femus::basis> basis = MakeBasis(geometry,family);
     for(unsigned test = 0; test < cases; ++test) {
       std::vector<double> nodal(basis->_nc);
       for(double& coefficient : nodal) coefficient = value(random);
@@ -232,7 +239,8 @@ void TestSecondDerivatives(unsigned cases, std::mt19937& random) {
       const std::vector<long double> point = RandomPoint(geometry, random);
       for(unsigned first = 0; first < data.GetDimension(); ++first) for(unsigned second = 0; second < data.GetDimension(); ++second) {
           const long double actual = data.EvaluateSecondDerivative(first, second, point);
-          CheckNear(actual, ReferenceSecondDerivative(*basis, nodal, point, first, second), 3e-12L, "actual FEM Hessian");
+          const long double expected = family == FIRST ? LinearFamilySecondDerivative(*basis,nodal,point,first,second) : ReferenceSecondDerivative(*basis,nodal,point,first,second);
+          CheckNear(actual,expected,3e-12L,"actual FEM Hessian");
           CheckNear(actual, data.EvaluateSecondDerivative(second, first, point), 0, "symmetric derivative cache");
         }
       const std::array<unsigned long long, 4> before = data.GetWorkCounts();
@@ -1488,11 +1496,11 @@ void CheckPreparedChart(const CutFemLevelSetData& parent, const CutFemLevelSetDa
   }
 }
 
-void TestPreparedCharts(unsigned cases, unsigned points, std::mt19937& random) {
+void TestPreparedCharts(unsigned cases, unsigned points, std::mt19937& random, FEOrder family = SECOND) {
   currentCheck = "supported axis and barycentric charts";
   std::uniform_real_distribution<double> value(-1,1);
   for(GeomElType geometry : {LINE,QUAD,TRI,HEX,TET,WEDGE}) {
-    const std::unique_ptr<femus::basis> basis = MakeBasis(geometry);
+    const std::unique_ptr<femus::basis> basis = MakeBasis(geometry,family);
     for(unsigned test = 0; test < std::min(cases,32U); ++test) {
       std::vector<double> nodal(basis->_nc);
       for(double& coefficient : nodal) coefficient = value(random);
@@ -1525,6 +1533,7 @@ void TestPreparedCharts(unsigned cases, unsigned points, std::mt19937& random) {
       }
     }
   }
+  if(family != SECOND) return;
   CutFemLevelSetData wedge(WEDGE,MakeField(WEDGE,2)), quad, swapped, line;
   wedge.Restrict(0,0.2L,quad);
   quad.PermuteAxes({1,0,2},swapped);
@@ -1539,11 +1548,11 @@ void TestPreparedCharts(unsigned cases, unsigned points, std::mt19937& random) {
   CheckNear(swapped.Evaluate(point),expected,0,"charted slices own their state after parent reset");
 }
 
-void TestProjectionAndGraphData(unsigned cases, std::mt19937& random) {
+void TestProjectionAndGraphData(unsigned cases, std::mt19937& random, FEOrder family = SECOND) {
   currentCheck = "projection algebra, graph certificates, and unit export";
   std::uniform_real_distribution<double> value(-1,1);
   for(GeomElType geometry : {LINE,QUAD,TRI,HEX,TET,WEDGE}) {
-    const std::unique_ptr<femus::basis> basis = MakeBasis(geometry);
+    const std::unique_ptr<femus::basis> basis = MakeBasis(geometry,family);
     for(unsigned test = 0; test < cases; ++test) {
       std::vector<double> nodal(basis->_nc);
       for(double& coefficient : nodal) coefficient = value(random);
@@ -1590,6 +1599,7 @@ void TestProjectionAndGraphData(unsigned cases, std::mt19937& random) {
       }
     }
   }
+  if(family != SECOND) return;
   const std::unique_ptr<femus::basis> basis = MakeBasis(QUAD);
   std::vector<double> nodal(9);
   for(unsigned n = 0; n < 9; ++n) { const double* point = basis->GetXcoarse(n); nodal[n] = point[0]*((point[1]-0.2)*(point[1]-0.2)+0.03); }
@@ -1725,18 +1735,19 @@ void TestRootSurfaceInterfaces() {
   }
 }
 
-void TestLocalFiberAnalysis(unsigned cases, std::mt19937& random) {
+void TestLocalFiberAnalysis(unsigned cases, std::mt19937& random, FEOrder family = SECOND) {
   currentCheck = "local unit fibers without LINE construction";
   std::uniform_real_distribution<double> value(-1,1), position(0.01,0.9);
   for(GeomElType geometry : {QUAD,TRI,HEX,TET,WEDGE}) {
-    const std::unique_ptr<femus::basis> basis = MakeBasis(geometry);
+    const std::unique_ptr<femus::basis> basis = MakeBasis(geometry,family);
     for(unsigned test = 0; test < cases; ++test) {
       std::vector<double> nodal(basis->_nc);
       for(double& node : nodal) node = value(random);
       CutFemLevelSetData root(geometry,nodal), slice, local, line;
       if(root.GetDimension() == 3) root.Restrict(2,position(random),slice,false);
       else slice = root;
-      local.ResetPowerCoefficients(slice.GetGeometry(),slice.GetPowerCoefficients());
+      if(family == SECOND) local.ResetPowerCoefficients(slice.GetGeometry(),slice.GetPowerCoefficients());
+      else local = slice;
       for(unsigned axis = 0; axis < 2; ++axis) for(long double fixed : {0.0L,0.25L,0.5L,0.75L,0.99L}) {
         const unsigned long long restrictions = local.GetWorkCounts()[3];
         CutFemLevelSetData::LineAnalysis actual;
@@ -1755,6 +1766,7 @@ void TestLocalFiberAnalysis(unsigned cases, std::mt19937& random) {
       }
     }
   }
+  if(family != SECOND) return;
   CutFemLevelSetData zero(QUAD,std::vector<double>(9,0));
   CutFemLevelSetData::LineAnalysis analysis;
   zero.AnalyzeLocalFiber(0,0.3L,analysis);
@@ -2070,11 +2082,11 @@ void ReferenceBallWeightMoments(GeomElType geometry, unsigned degree, unsigned m
   }
 }
 
-void TestBallWeightIntegration(unsigned dimension) {
+void TestBallWeightIntegration(unsigned dimension, FEOrder family = SECOND) {
   const std::vector<GeomElType> elements = dimension == 2 ? std::vector<GeomElType>{QUAD,TRI} : std::vector<GeomElType>{HEX,TET,WEDGE};
   for(GeomElType geometry : elements) for(unsigned degree : {2U,5U,10U}) {
     if(dimension == 3 && geometry != HEX && degree > 5) continue;
-    currentCheck = std::string(GeometryName(geometry))+" analytic ball weights degree "+std::to_string(degree);
+    currentCheck = std::string(GeometryName(geometry,family))+" analytic ball weights degree "+std::to_string(degree);
     CutFemWeight_LS<long double,boost::multiprecision::cpp_bin_float_quad> referenceFitter(geometry,degree,"legendre");
     CutFemWeight_LS<long double,boost::multiprecision::cpp_bin_float_quad> prepared(geometry,degree,"legendre");
     std::vector<double> nodal;
@@ -2082,6 +2094,7 @@ void TestBallWeightIntegration(unsigned dimension) {
     std::array<long double,3> center;
     long double radius = 0, rawError = 0, newError = 0, fittingFloor = 0;
     MakeWeightBall(geometry,nodal,coordinates,center,radius);
+    nodal.resize(CutFemLevelSetData::NodalCount(geometry,family));
     for(unsigned mode = 0; mode < 4; ++mode) {
       std::vector<long double> newH, newD, exactH, exactD, rawH, rawD, floorH, floorD;
       ReferenceBallWeightMoments(geometry,degree,mode,center,radius,exactH,exactD);
@@ -2100,7 +2113,7 @@ void TestBallWeightIntegration(unsigned dimension) {
         CheckNear(newDM[n],exactD[n],2*df+1e-8L,"fitted surface ball moment");
       }
     }
-    std::cout << std::setprecision(8) << "weight_check " << GeometryName(geometry) << " q=" << degree << " prepared_error=" << newError << " raw_error=" << rawError << " fitting_floor=" << fittingFloor << std::endl;
+    std::cout << std::setprecision(8) << "weight_check " << GeometryName(geometry,family) << " q=" << degree << " prepared_error=" << newError << " raw_error=" << rawError << " fitting_floor=" << fittingFloor << std::endl;
     Check(prepared.GetPreparedLevelSetData().GetWorkCounts()[0] == 1,"all surface modes reuse the parent polynomial reconstruction");
   }
 }
@@ -2555,7 +2568,8 @@ void TestReviewedWeightState() {
   Check(afterH == originalH && afterD == originalD,"cache hits retain the last actually integrated pair");
 }
 
-void TestHex27Elements(const std::string& path);
+void TestHexElements(const std::string& path, unsigned nodes, const std::string& moments, bool benchmark);
+void TestAxisCuts();
 void TestNodalFamilies(bool benchmark);
 
 int main(int argc, char** argv) {
@@ -2569,7 +2583,10 @@ int main(int argc, char** argv) {
     bool familyTests = false, familyBenchmark = false;
     bool weightTests = false;
     bool weightBenchmark = false;
-    std::string hex27Fixture;
+    std::string hex27Fixture, hexMoments;
+    bool hexBenchmark = false, axisTests = false;
+    unsigned hexNodes = 27;
+    FEOrder dataFamily = SECOND;
     unsigned weightDimension = 0;
     for(int i = 1; i < argc; ++i) {
       const std::string option = argv[i];
@@ -2586,20 +2603,43 @@ int main(int argc, char** argv) {
       else if(option == "--benchmark-surface") surfaceBenchmark = true;
       else if(option == "--benchmark-data") dataBenchmark = true;
       else if(option == "--benchmark-algebra") algebraBenchmark = true;
+      else if(option == "--test-axis-cuts") axisTests = true;
+      else if(option == "--benchmark-hex-elements" && i+1 < argc) { hex27Fixture = argv[++i]; hexBenchmark = true; }
       else if(option == "--test-nodal-families") familyTests = true;
       else if(option == "--benchmark-nodal-families") familyBenchmark = true;
       else if(option == "--test-weights") weightTests = true;
       else if(option == "--test-hex27-elements" && i+1 < argc) hex27Fixture = argv[++i];
+      else if((option == "--hex8-moments" || option == "--hex20-moments") && i+1 < argc) { hexNodes = option == "--hex8-moments" ? 8 : 20; hexMoments = argv[++i]; }
+      else if(option == "--data-family" && i+1 < argc) {
+        const std::string name = argv[++i];
+        if(name == "linear") dataFamily = FIRST;
+        else if(name == "serendipity") dataFamily = SERENDIPITY;
+        else throw std::invalid_argument("Unknown level-set test family "+name);
+      }
       else if(option == "--benchmark-weights") weightBenchmark = true;
       else if(option == "--weight-dimension" && i+1 < argc) { const std::string value = argv[++i]; if(value.empty() || value.find_first_not_of("0123456789") != std::string::npos) throw std::invalid_argument("Invalid weight-test dimension."); weightDimension = static_cast<unsigned>(std::stoul(value)); if(weightDimension < 1 || weightDimension > 3) throw std::invalid_argument("Weight-test dimension must be one, two, or three."); }
       else if(option == "--help") {
-        std::cout << "MultiPhase_ex47 [--cases N] [--points N] [--benchmark] [--benchmark-quadrature] [--benchmark-surface] [--benchmark-data] [--benchmark-algebra] [--test-weights] [--test-nodal-families] [--benchmark-nodal-families] [--test-hex27-elements FILE] [--benchmark-weights] [--weight-dimension 1|2|3]\n";
+        std::cout << "MultiPhase_ex47 [--cases N] [--points N] [--benchmark] [--benchmark-quadrature] [--benchmark-surface] [--benchmark-data] [--benchmark-algebra] [--test-weights] [--test-nodal-families] [--test-axis-cuts] [--benchmark-hex-elements FILE] [--benchmark-nodal-families] [--data-family linear|serendipity] [--test-hex27-elements FILE [--hex8-moments FILE|--hex20-moments FILE]] [--benchmark-weights] [--weight-dimension 1|2|3]\n";
         return 0;
       }
       else throw std::invalid_argument("Unknown or incomplete argument: " + option);
     }
+    if(axisTests) { TestAxisCuts(); return 0; }
     if(familyTests || familyBenchmark) { TestNodalFamilies(familyBenchmark); return 0; }
-    if(!hex27Fixture.empty()) { TestHex27Elements(hex27Fixture); return 0; }
+    if(!hexMoments.empty() && hex27Fixture.empty()) throw std::invalid_argument("Reduced HEX references require the recorded HEX27 fixture.");
+    if(!hex27Fixture.empty()) { TestHexElements(hex27Fixture,hexNodes,hexMoments,hexBenchmark); return 0; }
+    if(dataFamily != SECOND) {
+      std::mt19937 random(470013);
+      TestReconstruction(cases,points,random,dataFamily);
+      TestRestrictions(cases,points,random,dataFamily);
+      TestSecondDerivatives(cases,random,dataFamily);
+      TestPreparedCharts(cases,points,random,dataFamily);
+      TestProjectionAndGraphData(cases,random,dataFamily);
+      TestLocalFiberAnalysis(cases,random,dataFamily);
+      if(dataFamily == SERENDIPITY) { TestBallWeightIntegration(2,dataFamily); TestBallWeightIntegration(3,dataFamily); }
+      std::cout << checks << " family checks passed.\n";
+      return 0;
+    }
     if(quadratureBenchmark) { BenchmarkQuadratureKernels(); return 0; }
     if(surfaceBenchmark) { BenchmarkSelectiveSurfaceKernels(); return 0; }
     if(dataBenchmark) { BenchmarkDataReuse(); return 0; }

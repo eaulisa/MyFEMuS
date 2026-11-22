@@ -1,18 +1,13 @@
 # Native CutFEM tests
 
-The active tests execute the library through `applications/MultiPhase/ex47`.
-They cover all six enriched elements, prepared data, fitted weights, independent
-analytic references, and degree-13 spatial moments.
+Build this directory independently or enable `BUILD_TESTING` in the main build, then run `ctest --output-on-failure`.
 
-Build this directory independently or enable `BUILD_TESTING` in the main build,
-then run `ctest --output-on-failure`.
+The active tests use the public library from `applications/MultiPhase/ex47` on all 17 FEMuS nodal families. The linear and serendipity suites repeat the seeded basis, derivative, Bernstein, restriction, chart and fiber checks. Physical-weight tests cover unit-domain moments, all integration axes, small caps, two planar interfaces, circles and spheres where representable, and independent level-set and mapping orders.
 
-The `cutfem_hex27_elements` test replays the original 28 HEX27 cells, the budget retry on 12972, and the face tangency on 74158 through the combined physical-weight API at order 5 and tolerance `1e-8`. Each fixture record contains the element number, its 27 original rows of `psi x y z`, and 56 rows of reference moments in the order `volume tangential nx ny nz`. The original 28 references use a separate graph integrator with 64-point Gauss–Legendre quadrature. The two later references use tighter fixed-axis integrations. Unit-cube monomials are ordered by increasing total degree, then decreasing x and y exponents. The checks use absolute error for volume, relative error for the tangential weight, and error divided by `1 + abs(reference)` for signed normals.
+The three recorded HEX tests run the same 47 cells through separate two-weight and five-weight rule instances at degree 5 and absolute and relative tolerances of `1e-8`. HEX8 retains the first eight level-set values, HEX20 the first twenty, and all three retain the 27 recorded mapping coordinates. All 56 unit-cube monomials are checked for every returned component, including equality of the two shared weight vectors and the predicted-budget retry on HEX27 element 12972.
 
-Element 74158 also checks that an independent volume-and-tangential call completes without a warning and returns the same two weight vectors as the combined call.
+The HEX27 fixture contains 27 rows of `psi x y z` and 56 rows of `volume tangential nx ny nz` per cell. The reduced fixtures contain only the moment rows. Rows increase in total degree, then decrease in x and y exponent. The original 28 HEX27 references use independent 64-point graph quadrature. The remaining HEX27 and HEX20 references use tighter fixed-axis integration. HEX8 uses independent trilinear graph quadrature with the original physical mapping. Run `python reference_hex8.py data/hex27_degree5.txt --element ID` to regenerate a HEX8 reference with NumPy and SciPy. Its default is 96 Gauss points per transformed half interval. For 17139 and 1744 use `--order 192`, and for 67750 use `--order 256 --orientation 1`. The replay reports absolute volume error, surface error divided by `1 + abs(reference)`, and the additional original relative tangential criterion.
 
-The previous primitive-interface suite is retained in `old/` for reference.
-It belongs to the implementation archived under `src/quadrature/cutfem_ls/old/`
-and is excluded from the active build.
+Run `MultiPhase_ex47 --benchmark-nodal-families` for the planar, curved-formula and boundary-crossing synthetic cases. Run `MultiPhase_ex47 --benchmark-hex-elements data/hex27_degree5.txt` from this directory for per-cell CSV timings, including each lower polynomial evaluated in HEX27. The HEX timer starts after fitting-matrix and level-set object construction and stops when the requested physical weights return.
 
-Run `MultiPhase_ex47 --test-nodal-families` for unit-domain, FEMuS basis, mixed geometry, and rounding checks. Use `--benchmark-nodal-families` for paired degree-five timings on planar, curved, and boundary-crossing cuts. The HEX fixture test also replays each cut with HEX8 and HEX20 fields on its recorded geometry.
+The previous primitive-interface suite remains in `old/` alongside the implementation archived under `src/quadrature/cutfem_ls/old/`.

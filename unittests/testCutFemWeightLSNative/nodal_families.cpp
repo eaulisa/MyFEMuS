@@ -166,6 +166,63 @@ void CheckSimplexCut(GeomElType shape, CutFemWeight_LS<double,boost::multiprecis
   }
 }
 
+long double SectionPrimitive(unsigned power, unsigned taper, long double t) {
+  long double integral = 0, coefficient = 1;
+  for(unsigned k = 0; k <= taper; ++k) {
+    integral += coefficient*std::pow(t,power+k+1)/(power+k+1);
+    if(k < taper) coefficient *= -static_cast<long double>(taper-k)/(k+1);
+  }
+  return integral;
+}
+
+void CheckAxisCut(GeomElType shape, FEOrder family, const femus::basis& basis, CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad>& rule, unsigned axis, unsigned cut) {
+  const unsigned dim = Dimension(shape), q = rule.GetCutFEMQuadratureOrder(), simplex = shape == TET ? 3 : (shape == WEDGE || shape == TRI ? 2 : 0);
+  const unsigned measure = 1U<<(dim-simplex);
+  std::vector<double> nodal(CutFemLevelSetData::NodalCount(shape,family));
+  std::vector<std::vector<double>> coordinates(dim,std::vector<double>(CutFemLevelSetData::NodalCount(shape,FIRST)));
+  for(unsigned d = 0; d < dim; ++d) for(unsigned n = 0; n < coordinates[d].size(); ++n) coordinates[d][n] = basis.GetXcoarse(n)[d];
+  const long double left = cut == 0 ? 0.375L : (cut == 1 ? 0.0078125L : 0.25L), right = 0.75L;
+  for(unsigned n = 0; n < nodal.size(); ++n) {
+    const long double x = UnitNode(basis,n,axis);
+    nodal[n] = cut == 0 ? x-left : (cut == 1 ? left-x : (x-left)*(x-right));
+  }
+  const unsigned long long warnings = FELevelSetMoments::QuadratureWarningCount();
+  std::vector<double> positive, surface;
+  std::vector<long double> h, delta;
+  try { rule.GetWeightsFromNodalValues(nodal,positive,surface,1e-9,1e-9); }
+  catch(const std::exception& error) { throw std::runtime_error(std::string("volume and delta: ")+error.what()); }
+  rule.GetLastIntegratedMoments(h,delta);
+  std::vector<std::vector<double>> fitted;
+  try { Weights(rule,nodal,coordinates,fitted); }
+  catch(const std::exception& error) { throw std::runtime_error(std::string("physical weights: ")+error.what()); }
+  Check(warnings == FELevelSetMoments::QuadratureWarningCount(),"axis cut quadrature warning");
+  for(unsigned i = 0; i <= q; ++i) for(unsigned j = 0; j <= (dim > 1 ? q-i : 0); ++j) for(unsigned k = 0; k <= (dim > 2 ? q-i-j : 0); ++k) {
+    const std::array<unsigned,3> power = {{i,j,k}};
+    unsigned taper = 0;
+    if(axis < simplex) { taper = simplex-1; for(unsigned d = 0; d < simplex; ++d) if(d != axis) taper += power[d]; }
+    const long double full = UnitMoment(shape,power), factor = full/SectionPrimitive(power[axis],taper,1);
+    const long double low = factor*SectionPrimitive(power[axis],taper,left), high = factor*SectionPrimitive(power[axis],taper,right);
+    const long double first = factor*std::pow(left,power[axis])*std::pow(1-left,taper), second = cut == 2 ? factor*std::pow(right,power[axis])*std::pow(1-right,taper) : 0;
+    const long double slope = cut == 2 ? right-left : 1, volume = cut == 0 ? full-low : (cut == 1 ? low : full-high+low);
+    const unsigned row = FELevelSetMoments::UnitMomentIndex(dim,i,j,k);
+    CheckNear(h[row],volume,1e-9L,"analytic cut volume");
+    CheckNear(delta[row],(first+second)/slope,1e-9L,"analytic cut delta");
+    std::array<long double,5> reconstructed = {};
+    for(unsigned gp = 0; gp < rule.GetGaussQuadraturePointNumber(); ++gp) {
+      long double weight = rule.GetGaussWeightPointer()[gp]/measure;
+      for(unsigned d = 0; d < dim; ++d) {
+        long double coordinate = rule.GetGaussCoordinatePointer(d)[gp];
+        if(d >= simplex) coordinate = (1+coordinate)/2;
+        weight *= std::pow(coordinate,power[d]);
+      }
+      for(unsigned c = 0; c < fitted.size(); ++c) reconstructed[c] += weight*fitted[c][gp];
+    }
+    CheckNear(reconstructed[0],volume,1e-9L,"analytic fitted cut volume");
+    CheckNear(reconstructed[1],(axis < simplex ? 1 : 2)*(first+second)/(slope*slope),1e-9L,"analytic fitted tangential moment");
+    for(unsigned c = 2; c < fitted.size(); ++c) CheckNear(reconstructed[c],c-2 == axis ? ((cut == 0 ? first : -first)+second)/slope : 0,1e-9L,"analytic fitted signed normal moment");
+  }
+}
+
 void CheckMetricCache(GeomElType shape, FEOrder family, const femus::basis& basis) {
   const unsigned dim = Dimension(shape);
   if(dim < 2) return;
@@ -232,17 +289,37 @@ long double TimeWeights(CutFemWeight_LS<double,boost::multiprecision::cpp_bin_fl
 
 }
 
+void TestAxisCuts() {
+  unsigned passed = 0, failed = 0;
+  for(GeomElType shape : {LINE,TRI,QUAD,TET,WEDGE,HEX}) {
+    CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad> rule(shape,5,"legendre");
+    for(FEOrder family : {FIRST,SERENDIPITY,SECOND}) {
+      if(shape == LINE && family == SERENDIPITY) continue;
+      const std::unique_ptr<femus::basis> basis = MakeBasis(shape,family);
+      for(unsigned axis = 0; axis < Dimension(shape); ++axis) for(unsigned cut = 0; cut < (family == FIRST ? 2U : 3U); ++cut) {
+        try { CheckAxisCut(shape,family,*basis,rule,axis,cut); ++passed; }
+        catch(const std::exception& error) {
+          ++failed;
+          std::cerr << "Axis cut geometry=" << shape << " nodes=" << basis->_nc << " axis=" << axis << " cut=" << cut << " " << error.what() << '\n';
+        }
+      }
+    }
+  }
+  std::cout << passed << " analytic axis cuts passed, " << failed << " failed.\n";
+  if(failed) throw std::runtime_error("Analytic axis cut checks failed.");
+}
+
 void TestNodalFamilies(bool benchmark) {
   std::mt19937 random(69829);
   if(!benchmark) TestFittedRounding();
   const char* shapes[6] = {"HEX","TET","WEDGE","QUAD","TRI","LINE"};
-  if(benchmark) std::cout << "shape cut reduced_ms enriched_ms speedup\n";
+  if(benchmark) std::cout << "shape cut native_ms elevated_ms speedup\n";
   for(GeomElType shape : {LINE,TRI,QUAD,TET,WEDGE,HEX}) {
     const std::unique_ptr<femus::basis> enriched = MakeBasis(shape,SECOND);
-    const unsigned q = benchmark ? 5 : 3;
+    const unsigned q = 5;
     CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad> native(shape,q,"legendre"), reference(shape,q,"legendre");
-    if(!benchmark) { CheckUnitDomain(shape,SECOND,native); if(shape == TRI || shape == TET) CheckSimplexCut(shape,native); }
-    for(FEOrder family : {FIRST,SERENDIPITY}) {
+    if(!benchmark && (shape == TRI || shape == TET)) CheckSimplexCut(shape,native);
+    for(FEOrder family : {FIRST,SERENDIPITY,SECOND}) {
       if(shape == LINE && family == SERENDIPITY) continue;
       const std::unique_ptr<femus::basis> basis = MakeBasis(shape,family);
       if(!benchmark) { TestSpace(shape,family,*basis,random); CheckUnitDomain(shape,family,native); CheckMetricCache(shape,family,*basis); }
@@ -280,19 +357,11 @@ void TestNodalFamilies(bool benchmark) {
   if(!benchmark) std::cout << "Native FEMuS family checks passed.\n";
 }
 
-void TestReducedHexCut(const std::vector<double>& recorded, const std::vector<std::vector<double>>& coordinates) {
-  static CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad> reduced(HEX,5,"legendre"), enriched(HEX,5,"legendre");
-  static const femus::HexBiquadratic full;
+std::vector<double> EnrichHexCut(const std::vector<double>& nodal) {
+  static const femus::HexBiquadratic enriched;
   static const femus::HexLinear linear;
   static const femus::HexQuadratic quadratic;
-  for(FEOrder family : {FIRST,SERENDIPITY}) {
-    const std::vector<double> nodal(recorded.begin(),recorded.begin()+CutFemLevelSetData::NodalCount(HEX,family));
-    const femus::basis& basis = family == FIRST ? static_cast<const femus::basis&>(linear) : static_cast<const femus::basis&>(quadratic);
-    std::vector<std::vector<double>> actual, expected;
-    const unsigned long long warnings = FELevelSetMoments::QuadratureWarningCount();
-    Weights(reduced,nodal,coordinates,actual,1e-8);
-    Weights(enriched,Prolong(basis,nodal,HEX,full),coordinates,expected,1e-8);
-    Check(warnings == FELevelSetMoments::QuadratureWarningCount(),"projected HEX quadrature accuracy");
-    CompareMoments(reduced,HEX,actual,expected,1e-8L);
-  }
+  if(nodal.size() == 8) return Prolong(linear,nodal,HEX,enriched);
+  if(nodal.size() == 20) return Prolong(quadratic,nodal,HEX,enriched);
+  return nodal;
 }
