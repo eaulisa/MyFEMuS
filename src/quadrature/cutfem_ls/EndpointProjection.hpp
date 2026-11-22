@@ -491,6 +491,10 @@ public:
     return result;
   }
   const std::vector<EndpointProjectionEvent>& Events(const CutFemLevelSetData& data, unsigned outer, unsigned inner, bool graphOnly, unsigned long long& searches, unsigned long long& builds) {
+    if(graphOnly && data.HasCompleteLowerGraph(inner)) {
+      static const std::vector<EndpointProjectionEvent> entire = {{0,1,false},{1,1,false}};
+      return entire;
+    }
     EndpointAxisProjection& axis = axes[outer];
     std::string failure;
     for(unsigned direction = 0; direction < 3; ++direction) if(direction != outer && (inner == 3 || inner == direction)) {

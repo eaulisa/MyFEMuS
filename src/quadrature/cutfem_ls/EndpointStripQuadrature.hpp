@@ -342,9 +342,12 @@ private:
     CurveFiberRoots local;
     if(shared == nullptr) local = FindFiber(data,interval,point);
     const CurveFiberRoots& fiber = shared == nullptr ? local : shared->geometry;
-    std::vector<long double> h, d;
-    if(std::find(active.begin(),active.begin()+count,1) != active.begin()+count) {
-      h.assign(degree+1U,0);
+    const bool positive = std::find(active.begin(),active.begin()+count,1) != active.begin()+count;
+    const bool surface = !batch && std::find(active.begin()+count,active.end(),1) != active.end();
+    values.assign(active.size()+(static_cast<unsigned>(positive)+static_cast<unsigned>(surface))*(degree+1U),0);
+    long double* h = values.data()+active.size();
+    long double* d = h+(positive ? degree+1U : 0U);
+    if(positive) {
       std::array<long double,4> cuts = {};
       unsigned cutsCount = 1;
       for(unsigned r = 0; r < interval.signs.size(); ++r) if(interval.boundary[r] == 0) cuts[cutsCount++] = fiber.roots[r];
@@ -357,7 +360,6 @@ private:
         for(unsigned j = 0; j <= degree; ++j) { geometric = power+parentLeft*geometric; h[j] += (cuts[r+1U]-cuts[r])*geometric/(j+1U); power *= parentRight; }
       }
     }
-    values.assign(active.size(),0);
     if(batch) {
       for(unsigned r = 0; r < interval.signs.size(); ++r) {
         const long double root = fiber.roots[r];
@@ -366,8 +368,7 @@ private:
       }
       if(data.prepared->statistics != nullptr && interval.mapping != 0) data.prepared->statistics->endpointSamples += interval.signs.size();
     }
-    else if(std::find(active.begin()+count,active.end(),1) != active.end()) {
-      d.assign(degree+1U,0);
+    else if(surface) {
       for(unsigned r = 0; r < interval.signs.size(); ++r) {
         const long double root = fiber.roots[r];
         long double weight = (interval.boundary[r] == 0 || data.fullBoundaryDelta ? 1.0L : 0.5L)*fiber.surfaceRatio;
@@ -382,7 +383,7 @@ private:
       }
     }
     if(interval.mapping == 0) ++Statistics().bulkSamples; else ++Statistics().stripSamples;
-    if(batch && h.empty()) return;
+    if(batch && !positive) return;
     long double power = 1;
     for(unsigned i = 0; i <= degree; ++i) {
       for(unsigned j = 0; j <= degree-i; ++j) {
@@ -392,6 +393,7 @@ private:
       }
       power *= parentX;
     }
+    values.resize(active.size());
   }
 
   static void CurveSample(EndpointCurveContext& context, const OuterIntervalPoint& point, const std::vector<unsigned char>& active, std::vector<long double>& values, std::vector<long double>& errors, long double absoluteH, long double absoluteD, long double relative) {

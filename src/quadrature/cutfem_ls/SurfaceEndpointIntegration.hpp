@@ -208,8 +208,9 @@ public:
       const long double lower = minimum > 0 ? minimum : (maximum < 0 ? -maximum : 0);
       if(!certificate.strict || lower == 0 || axis == outer) continue;
       const long double score = axis == data.preferredInner ? std::numeric_limits<long double>::infinity() : (lower > 0 ? 2+lower/std::max(energy[axis],std::numeric_limits<long double>::min()) : energy[axis]/(1+energy[axis]));
-      if(score > best) {
-        best = score;
+      const long double rank = data.prepared->HasCompleteLowerGraph(axis) ? score+4 : score;
+      if(rank > best) {
+        best = rank;
         selected = axis;
         weak = lower == 0.0L;
       }
@@ -331,7 +332,7 @@ public:
     unsigned preferred = data.preferredOuter;
     const bool chooseShared = preferred == 3 && cell.shared != nullptr && cell.shared->surfaceBlocks != 0;
     if(chooseShared) {
-      if(cell.shared->outer == 3) cell.shared->outer = data.projection->SharedHexOuter(*data.prepared,data.quadratureRules.Select(2,false));
+      if(cell.shared->outer == 3 && !cell.wedge && !cell.tetrahedron && !data.prepared->HasCompleteLowerGraph(0) && !data.prepared->HasCompleteLowerGraph(1) && !data.prepared->HasCompleteLowerGraph(2)) cell.shared->outer = data.projection->SharedHexOuter(*data.prepared,data.quadratureRules.Select(2,false));
       preferred = cell.shared->outer;
     }
     if(data.preferredOuter < 3) {

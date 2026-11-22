@@ -192,9 +192,14 @@ public:
     std::vector<long double> norm(active.size(),0);
     std::vector<long double> value, error, adjacentValue, adjacentError;
     const long double sampleAbsoluteH = absoluteH/physicalWidth, sampleAbsoluteD = absoluteD/physicalWidth;
-    std::vector<unsigned> indices;
-    indices.reserve(active.size());
-    for(unsigned n = 0; n < active.size(); ++n) if(active[n]) indices.push_back(n);
+    std::vector<std::array<unsigned,2>> spans;
+    unsigned skipped = 0;
+    for(unsigned n = 0; n < active.size();) {
+      if(!active[n]) { ++n; ++skipped; continue; }
+      const unsigned first = n;
+      while(n < active.size() && active[n]) ++n;
+      spans.push_back({first,n});
+    }
     const unsigned size = logarithmic ? 20 : rule.size;
     for(unsigned q = 0; q < size; ++q) for(unsigned side = 0; side < (logarithmic || q == 0 ? 1U : 2U); ++side) {
       long double parameter, weight, gaussWeight;
@@ -231,17 +236,17 @@ public:
         ++Statistics(dimension).precisionSamples;
         sample(context,adjacent,active,adjacentValue,adjacentError,sampleAbsoluteH,sampleAbsoluteD,relative);
         if(error.empty()) error.assign(active.size(),0);
-        for(unsigned n : indices) error[n] += std::abs(value[n]-adjacentValue[n])+(adjacentError.empty() ? 0 : adjacentError[n]);
+        for(const std::array<unsigned,2>& span : spans) for(unsigned n = span[0]; n < span[1]; ++n) error[n] += std::abs(value[n]-adjacentValue[n])+(adjacentError.empty() ? 0 : adjacentError[n]);
       }
-      Statistics(dimension).skippedMoments += active.size()-indices.size();
-      for(unsigned n : indices) {
+      Statistics(dimension).skippedMoments += skipped;
+      for(const std::array<unsigned,2>& span : spans) for(unsigned n = span[0]; n < span[1]; ++n) {
         values[n] += weight*value[n];
         low[n] += gaussWeight*value[n];
         norm[n] += weight*std::abs(value[n]);
       }
-      if(!error.empty()) for(unsigned n : indices) errors[n] += (logarithmic ? weight+gaussWeight : weight)*error[n];
+      if(!error.empty()) for(const std::array<unsigned,2>& span : spans) for(unsigned n = span[0]; n < span[1]; ++n) errors[n] += (logarithmic ? weight+gaussWeight : weight)*error[n];
     }
-    for(unsigned n : indices) errors[n] += std::max(std::abs(values[n]-low[n]),256*std::numeric_limits<long double>::epsilon()*norm[n]);
+    for(const std::array<unsigned,2>& span : spans) for(unsigned n = span[0]; n < span[1]; ++n) errors[n] += std::max(std::abs(values[n]-low[n]),256*std::numeric_limits<long double>::epsilon()*norm[n]);
     return QuadratureWarningCount() == previousWarnings;
   }
 

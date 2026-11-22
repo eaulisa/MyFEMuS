@@ -43,7 +43,19 @@ void CheckNear(long double actual, long double expected, long double tolerance, 
   }
 }
 
-std::unique_ptr<femus::basis> MakeBasis(GeomElType geometry) {
+std::unique_ptr<femus::basis> MakeBasis(GeomElType geometry, FEOrder family = SECOND) {
+  if(geometry == HEX && family == FIRST) return std::unique_ptr<femus::basis>(new femus::HexLinear);
+  if(geometry == TET && family == FIRST) return std::unique_ptr<femus::basis>(new femus::TetLinear);
+  if(geometry == WEDGE && family == FIRST) return std::unique_ptr<femus::basis>(new femus::WedgeLinear);
+  if(geometry == QUAD && family == FIRST) return std::unique_ptr<femus::basis>(new femus::QuadLinear);
+  if(geometry == TRI && family == FIRST) return std::unique_ptr<femus::basis>(new femus::TriLinear);
+  if(geometry == LINE && family == FIRST) return std::unique_ptr<femus::basis>(new femus::LineLinear);
+  if(geometry == HEX && family == SERENDIPITY) return std::unique_ptr<femus::basis>(new femus::HexQuadratic);
+  if(geometry == TET && family == SERENDIPITY) return std::unique_ptr<femus::basis>(new femus::TetQuadratic);
+  if(geometry == WEDGE && family == SERENDIPITY) return std::unique_ptr<femus::basis>(new femus::WedgeQuadratic);
+  if(geometry == QUAD && family == SERENDIPITY) return std::unique_ptr<femus::basis>(new femus::QuadQuadratic);
+  if(geometry == TRI && family == SERENDIPITY) return std::unique_ptr<femus::basis>(new femus::TriQuadratic);
+
   if(geometry == LINE) return std::unique_ptr<femus::basis>(new femus::LineBiquadratic);
   if(geometry == QUAD) return std::unique_ptr<femus::basis>(new femus::QuadBiquadratic);
   if(geometry == TRI) return std::unique_ptr<femus::basis>(new femus::TriBiquadratic);
@@ -61,7 +73,7 @@ unsigned Dimension(GeomElType geometry) {
 }
 
 bool TensorAxis(const femus::basis& basis, unsigned axis) {
-  return dynamic_cast<const femus::LineBiquadratic*>(&basis) != nullptr || dynamic_cast<const femus::QuadBiquadratic*>(&basis) != nullptr || dynamic_cast<const femus::HexBiquadratic*>(&basis) != nullptr || (dynamic_cast<const femus::WedgeBiquadratic*>(&basis) != nullptr && axis == 2);
+  return dynamic_cast<const femus::line_lag*>(&basis) != nullptr || dynamic_cast<const femus::quad_lag*>(&basis) != nullptr || dynamic_cast<const femus::hex_lag*>(&basis) != nullptr || (dynamic_cast<const femus::wedge_lag*>(&basis) != nullptr && axis == 2);
 }
 
 long double UnitNode(const femus::basis& basis, unsigned node, unsigned axis) { return TensorAxis(basis,axis) ? (basis.GetXcoarse(node)[axis]+1)/2 : basis.GetXcoarse(node)[axis]; }
@@ -509,7 +521,7 @@ void TestInvalidInputs() {
     const std::vector<long double> point(Dimension(geometry), 0);
     const long double saved = data.Evaluate(point);
     std::vector<double> invalid = nodal;
-    invalid.pop_back();
+    invalid.resize(1);
     rejected = false;
     try {
       data.Reset(geometry, invalid);
@@ -2544,6 +2556,7 @@ void TestReviewedWeightState() {
 }
 
 void TestHex27Elements(const std::string& path);
+void TestNodalFamilies(bool benchmark);
 
 int main(int argc, char** argv) {
   try {
@@ -2553,6 +2566,7 @@ int main(int argc, char** argv) {
     bool surfaceBenchmark = false;
     bool dataBenchmark = false;
     bool algebraBenchmark = false;
+    bool familyTests = false, familyBenchmark = false;
     bool weightTests = false;
     bool weightBenchmark = false;
     std::string hex27Fixture;
@@ -2572,16 +2586,19 @@ int main(int argc, char** argv) {
       else if(option == "--benchmark-surface") surfaceBenchmark = true;
       else if(option == "--benchmark-data") dataBenchmark = true;
       else if(option == "--benchmark-algebra") algebraBenchmark = true;
+      else if(option == "--test-nodal-families") familyTests = true;
+      else if(option == "--benchmark-nodal-families") familyBenchmark = true;
       else if(option == "--test-weights") weightTests = true;
       else if(option == "--test-hex27-elements" && i+1 < argc) hex27Fixture = argv[++i];
       else if(option == "--benchmark-weights") weightBenchmark = true;
       else if(option == "--weight-dimension" && i+1 < argc) { const std::string value = argv[++i]; if(value.empty() || value.find_first_not_of("0123456789") != std::string::npos) throw std::invalid_argument("Invalid weight-test dimension."); weightDimension = static_cast<unsigned>(std::stoul(value)); if(weightDimension < 1 || weightDimension > 3) throw std::invalid_argument("Weight-test dimension must be one, two, or three."); }
       else if(option == "--help") {
-        std::cout << "MultiPhase_ex47 [--cases N] [--points N] [--benchmark] [--benchmark-quadrature] [--benchmark-surface] [--benchmark-data] [--benchmark-algebra] [--test-weights] [--test-hex27-elements FILE] [--benchmark-weights] [--weight-dimension 1|2|3]\n";
+        std::cout << "MultiPhase_ex47 [--cases N] [--points N] [--benchmark] [--benchmark-quadrature] [--benchmark-surface] [--benchmark-data] [--benchmark-algebra] [--test-weights] [--test-nodal-families] [--benchmark-nodal-families] [--test-hex27-elements FILE] [--benchmark-weights] [--weight-dimension 1|2|3]\n";
         return 0;
       }
       else throw std::invalid_argument("Unknown or incomplete argument: " + option);
     }
+    if(familyTests || familyBenchmark) { TestNodalFamilies(familyBenchmark); return 0; }
     if(!hex27Fixture.empty()) { TestHex27Elements(hex27Fixture); return 0; }
     if(quadratureBenchmark) { BenchmarkQuadratureKernels(); return 0; }
     if(surfaceBenchmark) { BenchmarkSelectiveSurfaceKernels(); return 0; }

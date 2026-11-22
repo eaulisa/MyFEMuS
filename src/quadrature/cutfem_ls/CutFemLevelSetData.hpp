@@ -2,6 +2,7 @@
 #define FEMUS_CUT_FEM_LEVEL_SET_DATA_HPP
 
 #include "GeomElTypeEnum.hpp"
+#include "FElemTypeEnum.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -49,6 +50,20 @@ class CutFemLevelSetData {
       std::array<long double,3> lineCoefficientNorms = {};
     };
 
+    static unsigned NodalCount(GeomElType geometry, FEOrder family) {
+      ValidateGeometry(geometry);
+      static constexpr unsigned counts[6][3] = {{8,20,27},{4,10,15},{6,15,21},{4,8,9},{3,6,7},{2,3,3}};
+      if(family < FIRST || family > SECOND) throw std::invalid_argument("Unsupported FEMuS nodal family.");
+      return counts[geometry][family-FIRST];
+    }
+
+    static FEOrder NodalFamily(GeomElType geometry, std::size_t count) {
+      if(count == NodalCount(geometry,SECOND)) return SECOND;
+      if(count == NodalCount(geometry,FIRST)) return FIRST;
+      if(count == NodalCount(geometry,SERENDIPITY)) return SERENDIPITY;
+      throw std::invalid_argument("Incorrect FEMuS nodal count for the element.");
+    }
+
     // FEMuS nodal ordering is preserved; all polynomial coordinates are unit coordinates.
     CutFemLevelSetData(GeomElType geometry, const std::vector<double>& nodalValues, unsigned maximumDepth = 1) {
       Reset(geometry, nodalValues, maximumDepth);
@@ -60,7 +75,7 @@ class CutFemLevelSetData {
     void Reset(GeomElType geometry, const std::vector<double>& nodalValues, unsigned maximumDepth = 1) {
       ValidateGeometry(geometry);
       ValidateDepth(maximumDepth);
-      if(nodalValues.size() != NodeCount(geometry)) throw std::invalid_argument("Incorrect FEMuS level-set node count.");
+      const FEOrder family = NodalFamily(geometry,nodalValues.size());
       for(double value : nodalValues) if(!std::isfinite(value)) throw std::invalid_argument("Level-set nodal values must be finite.");
       if(_initialized && _root && geometry == _geometry && nodalValues == _nodalValues) {
         SetMaximumDepth(maximumDepth);
@@ -76,6 +91,7 @@ class CutFemLevelSetData {
       replacement._initialized = true;
       replacement._root = true;
       replacement._nativeSpace = true;
+      replacement._family = family;
       replacement._meshLevel = _meshLevel;
       replacement._elementId = _elementId;
       replacement._nodalVersion = _nodalVersion + 1;
@@ -242,7 +258,7 @@ class CutFemLevelSetData {
     long double Evaluate(const std::vector<long double>& point) const {
       EnsurePower();
       ValidatePoint(point);
-      return EvaluateUnchecked(_power.data(), _dimension, 2, point.data());
+      return EvaluateNative(_power.data(),point.data());
     }
 
     long double EvaluateBernstein(const std::vector<long double>& point) const {
@@ -270,7 +286,7 @@ class CutFemLevelSetData {
       for(unsigned n = 0; n < _bernstein.size(); ++n) {
         const std::array<unsigned,3>& index = _bernsteinIndices[n];
         long double value = _bernstein[n];
-        if(simplex) { unsigned sum = 0; for(unsigned axis = 0; axis < baseDimension; ++axis) sum += index[axis]; const unsigned baseIndex = _geometry == WEDGE ? n/(_bernsteinOrders[2]+1) : n; value *= multipliers[multiplierLayout][baseIndex]*remainingPowers[_bernsteinOrders[0]-sum]; }
+        if(simplex) { unsigned sum = 0; for(unsigned axis = 0; axis < baseDimension; ++axis) sum += index[axis]; const unsigned baseIndex = _geometry == WEDGE ? n/(_bernsteinOrders[2]+1) : n; const long double multiplier = _bernsteinOrders[0] <= 2 ? Multinomial(_bernsteinOrders[0],index,baseDimension) : multipliers[multiplierLayout][baseIndex]; value *= multiplier*remainingPowers[_bernsteinOrders[0]-sum]; }
         for(unsigned axis = 0; axis < _dimension; ++axis) value *= factors[axis][index[axis]];
         Accumulate(value,result,correction);
       }
@@ -295,7 +311,7 @@ class CutFemLevelSetData {
 
     long double EvaluateDerivative(unsigned axis, const std::vector<long double>& point) const {
       ValidatePoint(point);
-      return EvaluateUnchecked(GetDerivativeCoefficients(axis).data(), _dimension, 2, point.data());
+      return EvaluateNative(GetDerivativeCoefficients(axis).data(),point.data());
     }
     long double EvaluateSecondDerivative(unsigned first, unsigned second, const std::vector<long double>& point) const {
       ValidatePoint(point);
@@ -307,7 +323,7 @@ class CutFemLevelSetData {
         _secondDerivativeReady[index] = true;
         ++_workCounts[2];
       }
-      return EvaluateUnchecked(_secondDerivatives[index].data(), _dimension, 2, point.data());
+      return EvaluateNative(_secondDerivatives[index].data(),point.data());
     }
 
     std::vector<long double> GetGradient(const std::vector<long double>& point) const {
@@ -319,7 +335,7 @@ class CutFemLevelSetData {
     void GetGradient(const std::vector<long double>& point, std::array<long double,3>& result) const {
       ValidatePoint(point);
       result.fill(0);
-      for(unsigned axis = 0; axis < _dimension; ++axis) result[axis] = EvaluateUnchecked(GetDerivativeCoefficients(axis).data(),_dimension,2,point.data());
+      for(unsigned axis = 0; axis < _dimension; ++axis) result[axis] = EvaluateNative(GetDerivativeCoefficients(axis).data(),point.data());
     }
 
     // Root gradients retain every original reference-coordinate component after dimension reduction.
@@ -332,7 +348,7 @@ class CutFemLevelSetData {
     void GetRootGradient(const std::vector<long double>& point, std::array<long double,3>& result) const {
       ValidatePoint(point);
       result.fill(0);
-      for(unsigned axis = 0; axis < _rootDimension; ++axis) result[axis] = EvaluateUnchecked(GetRootDerivative(axis).data(),_dimension,2,point.data());
+      for(unsigned axis = 0; axis < _rootDimension; ++axis) result[axis] = EvaluateNative(GetRootDerivative(axis).data(),point.data());
     }
     const std::vector<long double>& GetRootDerivativeCoefficients(unsigned axis) const { return GetRootDerivative(axis); }
 
@@ -358,7 +374,7 @@ class CutFemLevelSetData {
           norm += std::abs(value);
         }
         const long double padding = 8192*std::numeric_limits<long double>::epsilon()*norm+2*degree*_bernsteinPadding;
-        if(_geometry == HEX && minimum != maximum && minimum <= padding && maximum >= -padding) RefineHexDerivativeBounds(axis,padding,minimum,maximum);
+        if(_geometry == HEX && degree == 2 && minimum != maximum && minimum <= padding && maximum >= -padding) RefineHexDerivativeBounds(axis,padding,minimum,maximum);
         _derivativeBounds[axis] = {minimum-padding,maximum+padding};
         _derivativeCornerSigns[axis] = static_cast<unsigned char>((cornerMinimum < -padding ? 1U : 0U)|(cornerMaximum > padding ? 2U : 0U));
         _derivativeBoundsReady[axis] = true;
@@ -388,6 +404,7 @@ class CutFemLevelSetData {
     }
 
     const GraphCertificate& GetGraphCertificate(unsigned axis) const;
+    bool HasCompleteLowerGraph(unsigned axis) const;
     int GetZeroFiberStatus(unsigned axis) const;
     int GetGraphDirection(bool allowWeak) const;
     bool IsIdenticallyZero() const;
@@ -406,7 +423,7 @@ class CutFemLevelSetData {
     long double EvaluateLocalFiberDiscriminant(unsigned axis, long double coordinate) const;
     void GetLocalShiftedFiberDiscriminant(unsigned axis, long double endpoint, std::array<long double,5>& coefficient) const;
     const std::vector<long double>& GetUnitPowerCoefficients() const;
-    static void ExpandNodalPolynomial(GeomElType geometry, const std::vector<long double>& nodal, std::vector<long double>& coefficient) { ValidateGeometry(geometry); if(nodal.size() != NodeCount(geometry)) throw std::invalid_argument("Incorrect nodal polynomial size."); for(long double value : nodal) if(!std::isfinite(value)) throw std::invalid_argument("Nodal polynomial values must be finite."); ExpandUnit(geometry,nodal,coefficient); }
+    static void ExpandNodalPolynomial(GeomElType geometry, const std::vector<long double>& nodal, std::vector<long double>& coefficient) { ValidateGeometry(geometry); NodalFamily(geometry,nodal.size()); for(long double value : nodal) if(!std::isfinite(value)) throw std::invalid_argument("Nodal polynomial values must be finite."); ExpandUnit(geometry,nodal,coefficient); }
     long double GetUnitToReferenceMeasureScale() const;
     long double EvaluateFiberDiscriminant(unsigned axis, const std::vector<long double>& point) const;
     long double EvaluateFiberDiscriminant(unsigned axis, long double point) const;
@@ -679,11 +696,28 @@ class CutFemLevelSetData {
       std::vector<unsigned> offsets;
     };
 
-    static std::array<BernsteinRestrictionPlan,19> BuildRestrictionPlans();
+    struct BernsteinLayout {
+      GeomElType geometry;
+      std::array<unsigned,3> orders;
+    };
+
+    static const std::array<BernsteinLayout,20>& BernsteinLayouts() {
+      static const std::array<BernsteinLayout,20> layouts = {{{HEX,{1,1,1}},{HEX,{2,2,2}},{TET,{1,1,1}},{TET,{2,2,2}},{TET,{4,4,4}},{WEDGE,{1,1,1}},{WEDGE,{2,2,2}},{WEDGE,{3,3,2}},{QUAD,{1,1,0}},{QUAD,{2,2,0}},{QUAD,{3,2,0}},{QUAD,{2,3,0}},{TRI,{1,1,0}},{TRI,{2,2,0}},{TRI,{3,3,0}},{TRI,{4,4,0}},{LINE,{1,0,0}},{LINE,{2,0,0}},{LINE,{3,0,0}},{LINE,{4,0,0}}}};
+      return layouts;
+    }
+
+    static unsigned BernsteinLayoutIndex(GeomElType geometry, const std::array<unsigned,3>& orders) {
+      if(geometry == HEX) return orders[0]-1;
+      if(geometry == TET) return orders[0] == 4 ? 4U : 1+orders[0];
+      if(geometry == WEDGE) return 4+orders[0];
+      if(geometry == QUAD) return orders[1] == 3 ? 11U : 7+orders[0];
+      return (geometry == TRI ? 11U : 15U)+orders[0];
+    }
+
+    static std::array<std::array<BernsteinRestrictionPlan,3>,16> BuildRestrictionPlans();
     const BernsteinRestrictionPlan& GetRestrictionPlan(unsigned axis) const {
-      static const std::array<BernsteinRestrictionPlan,19> plans = BuildRestrictionPlans();
-      const unsigned base = _geometry == HEX ? 0U : (_geometry == TET ? 3U : (_geometry == WEDGE ? 6U : (_geometry == QUAD ? (_bernsteinOrders[0] == 3 ? 15U : (_bernsteinOrders[1] == 3 ? 17U : 9U)) : (_bernsteinOrders[0] == 4 ? 13U : 11U))));
-      return plans[base+axis];
+      static const std::array<std::array<BernsteinRestrictionPlan,3>,16> plans = BuildRestrictionPlans();
+      return plans[BernsteinLayoutIndex(_geometry,_bernsteinOrders)][axis];
     }
 
     static long double EvaluateQuadratic(const long double* coefficient, unsigned stride, long double coordinate) { return (coefficient[2*stride]*coordinate+coefficient[stride])*coordinate+coefficient[0]; }
@@ -724,9 +758,7 @@ class CutFemLevelSetData {
     static unsigned Dimension(GeomElType geometry) {
       return geometry == LINE ? 1U : (geometry == QUAD || geometry == TRI ? 2U : 3U);
     }
-    static unsigned NodeCount(GeomElType geometry) {
-      return geometry == LINE ? 3U : (geometry == QUAD ? 9U : (geometry == TRI ? 7U : (geometry == HEX ? 27U : (geometry == TET ? 15U : 21U))));
-    }
+    static unsigned NodeCount(GeomElType geometry) { return NodalCount(geometry,SECOND); }
     static void ValidateGeometry(GeomElType geometry) {
       if(geometry != LINE && geometry != QUAD && geometry != TRI && geometry != HEX && geometry != TET && geometry != WEDGE) throw std::invalid_argument("Unsupported level-set element.");
     }
@@ -852,6 +884,7 @@ class CutFemLevelSetData {
 
     void SetBernsteinOrders() {
       _bernsteinOrders = {0, 0, 0};
+      if(_family != SECOND) { for(unsigned axis = 0; axis < _dimension; ++axis) _bernsteinOrders[axis] = _family == FIRST ? 1U : 2U; return; }
       for(unsigned axis = 0; axis < _dimension; ++axis) _bernsteinOrders[axis] = _geometry == TET ? 4U : ((_geometry == TRI || (_geometry == WEDGE && axis < 2)) ? 3U : 2U);
     }
     void EnsurePower() const;
@@ -897,17 +930,14 @@ class CutFemLevelSetData {
     static void AddBarycentricProduct(const std::array<std::array<long double, 4>, 4>& barycentric, const std::vector<unsigned>& factors, long double multiplier, std::vector<long double>& coefficient);
     static void ConvertToBernstein(const std::vector<long double>& power, GeomElType geometry, const std::array<unsigned, 3>& orders, std::vector<long double>& controls);
     static void BuildBernsteinIndices(GeomElType geometry, const std::array<unsigned, 3>& orders, std::vector<std::array<unsigned, 3>>& indices);
-    static std::array<std::vector<std::array<unsigned,3>>,11> BuildCachedBernsteinIndices() {
-      const GeomElType geometries[11] = {HEX,TET,WEDGE,QUAD,TRI,TRI,QUAD,LINE,LINE,LINE,QUAD};
-      const std::array<std::array<unsigned,3>,11> orders = {{{2,2,2},{4,4,4},{3,3,2},{2,2,0},{3,3,0},{4,4,0},{3,2,0},{2,0,0},{3,0,0},{4,0,0},{2,3,0}}};
-      std::array<std::vector<std::array<unsigned,3>>,11> result;
-      for(unsigned layout = 0; layout < result.size(); ++layout) BuildBernsteinIndices(geometries[layout],orders[layout],result[layout]);
+    static std::array<std::vector<std::array<unsigned,3>>,20> BuildCachedBernsteinIndices() {
+      std::array<std::vector<std::array<unsigned,3>>,20> result;
+      for(unsigned layout = 0; layout < result.size(); ++layout) BuildBernsteinIndices(BernsteinLayouts()[layout].geometry,BernsteinLayouts()[layout].orders,result[layout]);
       return result;
     }
     static const std::vector<std::array<unsigned,3>>& CachedBernsteinIndices(GeomElType geometry, const std::array<unsigned,3>& orders) {
-      static const std::array<std::vector<std::array<unsigned,3>>,11> indices = BuildCachedBernsteinIndices();
-      const unsigned layout = geometry == HEX ? 0U : (geometry == TET ? 1U : (geometry == WEDGE ? 2U : (geometry == QUAD ? (orders[0] == 3 ? 6U : (orders[1] == 3 ? 10U : 3U)) : (geometry == TRI ? (orders[0] == 4 ? 5U : 4U) : orders[0]+5U))));
-      return indices[layout];
+      static const std::array<std::vector<std::array<unsigned,3>>,20> indices = BuildCachedBernsteinIndices();
+      return indices[BernsteinLayoutIndex(geometry,orders)];
     }
     static unsigned BernsteinIndex(GeomElType geometry, const std::array<unsigned, 3>& orders, const std::array<unsigned, 3>& index);
     static void AffinePower(const std::vector<long double>& input, unsigned dimension, unsigned degree, unsigned axis, long double origin, long double scale, std::vector<long double>& output);
@@ -950,6 +980,22 @@ class CutFemLevelSetData {
     static unsigned SolveQuadratic(long double a, long double b, long double c, long double discriminant, std::array<long double,2>& roots, long double& slope);
     static const std::vector<std::array<long double,3>>& ReferenceNodes(GeomElType geometry);
     static void ExpandUnit(GeomElType geometry, const std::vector<long double>& nodal, std::vector<long double>& coefficient);
+    struct BernsteinEntry { unsigned control; unsigned power; long double factor; };
+    struct LowerSpace {
+      std::array<std::array<long double,27>,27> basis = {};
+      std::vector<std::array<unsigned,2>> terms;
+      std::vector<BernsteinEntry> bernstein;
+      std::vector<unsigned> vertices;
+      std::array<std::vector<std::array<unsigned,4>>,3> fibers;
+      std::array<unsigned,3> rowDegree = {};
+      std::array<unsigned,9> lineDegree = {};
+    };
+    static LowerSpace BuildLowerSpace(GeomElType geometry, FEOrder family);
+    static const LowerSpace& GetLowerSpace(GeomElType geometry, FEOrder family);
+    static const std::array<std::array<long double,27>,27>& NodalBasis(GeomElType geometry, unsigned count);
+    template<class Real> static void ExpandLower(GeomElType geometry, FEOrder family, const std::vector<Real>& nodal, std::vector<long double>& power);
+    long double EvaluateNative(const long double* p, const long double* point) const;
+    void RestrictLower(const std::vector<long double>& input, unsigned axis, long double coordinate, const std::array<long double,3>& scales, std::vector<long double>& output) const;
     static std::array<std::array<std::array<long double,27>,27>,6> BuildInterpolationTables();
     static void ExpandChartNodal(GeomElType geometry, const std::vector<long double>& nodal, std::vector<long double>& coefficient);
     void InitializeChart(CutFemLevelSetData& chart) const;
@@ -978,6 +1024,7 @@ class CutFemLevelSetData {
     mutable std::shared_ptr<std::array<GraphCertificate,3>> _graphCertificates;
     mutable std::array<bool,3> _zeroFiberReady = {false,false,false};
     mutable std::array<int,3> _zeroFiberStatus = {0,0,0};
+    mutable std::array<int,3> _completeLowerGraph = {-1,-1,-1};
     mutable std::array<bool,3> _projectionReady = {false,false,false};
     mutable std::array<std::shared_ptr<FiberProjection>,3> _projections;
     std::vector<long double> _chartNodal;
@@ -986,6 +1033,7 @@ class CutFemLevelSetData {
 
     bool _initialized = false;
     bool _nativeSpace = false;
+    FEOrder _family = SECOND;
     bool _root = false;
     bool _rootGradientAvailable = true;
     mutable bool _classified = false;
@@ -1127,7 +1175,8 @@ inline void CutFemLevelSetData::EnsurePower() const {
   RequireInitialized();
   if(_powerReady) return;
   if(!_root) throw std::logic_error("A slice must receive its coefficients directly from its parent.");
-  if(_geometry == LINE || _geometry == QUAD || _geometry == HEX) ExpandTensor(_geometry, _nodalValues, _power);
+  if(_family != SECOND) ExpandLower(_geometry,_family,_nodalValues,_power);
+  else if(_geometry == LINE || _geometry == QUAD || _geometry == HEX) ExpandTensor(_geometry, _nodalValues, _power);
   else if(_geometry == TRI) ExpandTriangle(std::vector<long double>(_nodalValues.begin(), _nodalValues.end()), _power);
   else if(_geometry == TET) ExpandTetrahedron(_nodalValues, _power);
   else {
@@ -1222,8 +1271,17 @@ inline void CutFemLevelSetData::ConvertToBernstein(const std::vector<long double
 inline void CutFemLevelSetData::EnsureBernstein() const {
   EnsurePower();
   if(_bernsteinReady) return;
-  ConvertToBernstein(_power, _geometry, _bernsteinOrders, _bernstein);
   _bernsteinIndices = CachedBernsteinIndices(_geometry,_bernsteinOrders);
+  if(_family == SECOND) ConvertToBernstein(_power,_geometry,_bernsteinOrders,_bernstein);
+  else {
+    const LowerSpace& space = GetLowerSpace(_geometry,_family);
+    _bernstein.assign(_bernsteinIndices.size(),0);
+    if(_root && _family == FIRST) for(unsigned n = 0; n < _bernstein.size(); ++n) _bernstein[n] = _nodalValues[space.vertices[n]];
+    else {
+      std::array<long double,35> correction = {};
+      for(const BernsteinEntry& term : space.bernstein) Accumulate(_power[term.power]*term.factor,_bernstein[term.control],correction[term.control]);
+    }
+  }
   UpdateBernsteinBounds(0);
   _bernsteinReady = true;
   ++_workCounts[1];
@@ -1252,6 +1310,7 @@ inline void CutFemLevelSetData::Classify() const {
     _classified = true;
     return;
   }
+  if(_root && _family == FIRST) { _phase = positive ? 1 : -1; _classification = positive ? "positive" : "negative"; _classified = true; return; }
   EnsureBernstein();
   const long double padding = _bernsteinPadding;
   const long double minimum = _bernsteinExtrema[0];
@@ -1474,34 +1533,35 @@ inline void CutFemLevelSetData::RestrictPower(const std::vector<long double>& in
   for(unsigned n = 0; n < output.size(); ++n) {
     const unsigned base = (n/stride)*stride*side+n%stride;
     if(degree == 2) { output[n] = EvaluateQuadratic(input.data()+base,stride,coordinate); continue; }
-    long double value = input[base+degree*stride];
-    for(unsigned power = degree; power > 0; --power) {
-      value = std::fma(value,coordinate,input[base+(power-1)*stride]);
+    unsigned power = degree;
+    while(power > 0 && input[base+power*stride] == 0) --power;
+    long double value = input[base+power*stride];
+    while(power > 0) {
+      const long double term = input[base+(--power)*stride];
+      value = term == 0 ? value*coordinate : std::fma(value,coordinate,term);
     }
     output[n] = value;
   }
   for(unsigned childAxis = 0; childAxis < dimension - 1; ++childAxis) AffinePower(output, dimension - 1, degree, childAxis, origins[childAxis], scales[childAxis], output);
 }
 
-inline std::array<CutFemLevelSetData::BernsteinRestrictionPlan,19> CutFemLevelSetData::BuildRestrictionPlans() {
-  const GeomElType geometries[8] = {HEX,TET,WEDGE,QUAD,TRI,TRI,QUAD,QUAD};
-  const std::array<std::array<unsigned,3>,8> orders = {{{2,2,2},{4,4,4},{3,3,2},{2,2,0},{3,3,0},{4,4,0},{3,2,0},{2,3,0}}};
-  std::array<BernsteinRestrictionPlan,19> result;
-  unsigned nextPlan = 0;
-  for(unsigned layout = 0; layout < 8; ++layout) {
-    const GeomElType geometry = geometries[layout];
+inline std::array<std::array<CutFemLevelSetData::BernsteinRestrictionPlan,3>,16> CutFemLevelSetData::BuildRestrictionPlans() {
+  std::array<std::array<BernsteinRestrictionPlan,3>,16> result;
+  for(unsigned layout = 0; layout < result.size(); ++layout) {
+    const GeomElType geometry = BernsteinLayouts()[layout].geometry;
+    const std::array<unsigned,3>& orders = BernsteinLayouts()[layout].orders;
     const unsigned dimension = Dimension(geometry);
     for(unsigned axis = 0; axis < dimension; ++axis) {
-      BernsteinRestrictionPlan& plan = result[nextPlan++];
+      BernsteinRestrictionPlan& plan = result[layout][axis];
       plan.simplex = geometry == TRI || geometry == TET || (geometry == WEDGE && axis < 2);
-      plan.degree = orders[layout][axis];
+      plan.degree = orders[axis];
       const GeomElType childGeometry = geometry == HEX ? QUAD : (geometry == TET ? TRI : (geometry == WEDGE ? (axis == 2 ? TRI : QUAD) : LINE));
       if(plan.simplex) {
         if(geometry == TET) plan.orders = {plan.degree,plan.degree,0};
-        else if(geometry == WEDGE) plan.orders = {plan.degree,orders[layout][2],0};
+        else if(geometry == WEDGE) plan.orders = {plan.degree,orders[2],0};
         else plan.orders = {plan.degree,0,0};
       }
-      else { unsigned next = 0; for(unsigned parentAxis = 0; parentAxis < dimension; ++parentAxis) if(parentAxis != axis) plan.orders[next++] = orders[layout][parentAxis]; }
+      else { unsigned next = 0; for(unsigned parentAxis = 0; parentAxis < dimension; ++parentAxis) if(parentAxis != axis) plan.orders[next++] = orders[parentAxis]; }
       BuildBernsteinIndices(childGeometry,plan.orders,plan.indices);
       plan.offsets.push_back(0);
       for(const std::array<unsigned,3>& index : plan.indices) {
@@ -1509,7 +1569,7 @@ inline std::array<CutFemLevelSetData::BernsteinRestrictionPlan,19> CutFemLevelSe
           std::array<unsigned,3> source = {0,0,0};
           unsigned next = 0;
           for(unsigned parentAxis = 0; parentAxis < dimension; ++parentAxis) if(parentAxis != axis) source[parentAxis] = index[next++];
-          for(unsigned k = 0; k <= plan.degree; ++k) { source[axis] = k; plan.terms.push_back({BernsteinIndex(geometry,orders[layout],source),k,1}); }
+          for(unsigned k = 0; k <= plan.degree; ++k) { source[axis] = k; plan.terms.push_back({BernsteinIndex(geometry,orders,source),k,1}); }
         }
         else {
           const unsigned baseDimension = geometry == TET ? 3U : 2U;
@@ -1522,7 +1582,7 @@ inline std::array<CutFemLevelSetData::BernsteinRestrictionPlan,19> CutFemLevelSe
             for(unsigned parentAxis = 0; parentAxis < baseDimension; ++parentAxis) if(parentAxis != axis) source[parentAxis] = next++ == 0 ? b : c;
             if(geometry == WEDGE) source[2] = index[1];
             const unsigned multiplier = static_cast<unsigned>(Binomial(zeroth,a)*Binomial(first,b)*Binomial(second,c));
-            plan.terms.push_back({BernsteinIndex(geometry,orders[layout],source),plan.degree-total,multiplier});
+            plan.terms.push_back({BernsteinIndex(geometry,orders,source),plan.degree-total,multiplier});
           }
         }
         plan.offsets.push_back(static_cast<unsigned>(plan.terms.size()));
@@ -1566,6 +1626,7 @@ inline void CutFemLevelSetData::Restrict(unsigned axis, long double coordinate, 
   child._initialized = true;
   child._root = false;
   child._nativeSpace = _nativeSpace;
+  child._family = childGeometry == LINE && _family == SERENDIPITY ? SECOND : _family;
   child._rootGradientAvailable = retainRootGradient;
   child._geometry = childGeometry;
   child._dimension = _dimension - 1;
@@ -1593,9 +1654,10 @@ inline void CutFemLevelSetData::Restrict(unsigned axis, long double coordinate, 
   child._restrictionCoordinates = _restrictionCoordinates;
   child._restrictionAxes[_restrictionSteps] = axis;
   child._restrictionCoordinates[_restrictionSteps] = coordinate;
-  RestrictPower(_power, _dimension, 2, axis, coordinate, origins, scales, child._power);
+  if(_family == SECOND) RestrictPower(_power,_dimension,2,axis,coordinate,origins,scales,child._power);
+  else RestrictLower(_power,axis,coordinate,scales,child._power);
   child._powerReady = true;
-  if(retainRootGradient) for(unsigned rootAxis = 0; rootAxis < _rootDimension; ++rootAxis) RestrictPower(GetRootDerivative(rootAxis), _dimension, 2, axis, coordinate, origins, scales, child._rootDerivatives[rootAxis]);
+  if(retainRootGradient) for(unsigned rootAxis = 0; rootAxis < _rootDimension; ++rootAxis) { if(_family == SECOND) RestrictPower(GetRootDerivative(rootAxis),_dimension,2,axis,coordinate,origins,scales,child._rootDerivatives[rootAxis]); else RestrictLower(GetRootDerivative(rootAxis),axis,coordinate,scales,child._rootDerivatives[rootAxis]); }
   else for(std::vector<long double>& derivative : child._rootDerivatives) derivative.clear();
   child._parentOrigin.assign(_dimension, 0);
   child._parentOrigin[axis] = coordinate;
@@ -1638,6 +1700,7 @@ inline unsigned CutFemLevelSetData::GetLineRoots(std::array<long double,2>& root
 }
 
 #include "CutFemLevelSetDataAnalysis.hpp"
+#include "CutFemNodalSpaces.hpp"
 #include "CutFemLevelSetDataCharts.hpp"
 
 #endif

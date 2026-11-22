@@ -648,6 +648,7 @@ public:
 
   static void CollectEvents(const std::vector<std::vector<long double>>& coefficient, const LineIntegrationStrip& strip, std::vector<long double>& events, std::vector<long double>* tangencies = nullptr, bool certifiedGraph = false, const PreparedPlane* prepared = nullptr, unsigned preparedOrder = 1) {
     events = {strip.left,strip.right};
+    if(certifiedGraph && strip.lowerConstant == 0 && strip.lowerSlope == 0 && strip.upperConstant == 1 && strip.upperSlope == 0 && prepared != nullptr && prepared->data->HasCompleteLowerGraph(PreparedPlane::InnerAxis(preparedOrder))) return;
     std::vector<long double> lower = prepared == nullptr ? BoundaryPolynomial(coefficient,strip.lowerConstant,strip.lowerSlope) : prepared->BoundaryPolynomial(preparedOrder,strip.lowerConstant,strip.lowerSlope);
     std::vector<long double> upper = prepared == nullptr ? BoundaryPolynomial(coefficient,strip.upperConstant,strip.upperSlope) : prepared->BoundaryPolynomial(preparedOrder,strip.upperConstant,strip.upperSlope);
     std::vector<long double> boundaryEvents[2];

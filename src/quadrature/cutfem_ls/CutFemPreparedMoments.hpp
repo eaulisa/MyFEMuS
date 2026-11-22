@@ -40,7 +40,14 @@ struct PreparedMomentWorkspace {
   CutFemLevelSetData chart;
   std::vector<double> chartNodes;
   std::vector<double> metricNodes;
+  std::vector<double> simplexNodes;
+  std::vector<long double> simplexPositive, simplexDelta;
   std::vector<std::vector<double>> metricGeometry;
+  GeomElType metricShape = LINE;
+  bool affineGeometry = false;
+  std::array<long double,9> constantCofactor = {};
+  std::array<std::vector<std::vector<long double>>,4> planarCofactor;
+  std::array<std::vector<long double>,9> spatialCofactor;
   std::vector<std::vector<long double>> metric;
   std::vector<std::vector<long double>> chartMetric;
   std::vector<std::vector<long double>> referenceMetric;
@@ -67,34 +74,149 @@ inline void TrimMetric(unsigned dimension, std::vector<std::vector<long double>>
   degree = maximum;
 }
 
-inline void PrepareMetric(const CutFemLevelSetData& data, const std::vector<std::vector<double>>& geometry, PreparedMomentWorkspace& workspace) {
-  if(!data.GetNodalValues().empty() && workspace.metricNodes == data.GetNodalValues() && workspace.metricGeometry == geometry && !workspace.metric.empty()) return;
+inline void PrepareGeometry(const CutFemLevelSetData& data, const std::vector<std::vector<double>>& geometry, PreparedMomentWorkspace& workspace) {
   const unsigned dimension = data.GetDimension();
-  std::vector<std::vector<long double>> coordinates(dimension), gradient(dimension);
-  for(unsigned component = 0; component < dimension; ++component) {
-    std::vector<long double> centered(geometry[component].size());
-    for(unsigned node = 0; node < centered.size(); ++node) centered[node] = static_cast<long double>(geometry[component][node])-static_cast<long double>(geometry[component][0]);
-    CutFemLevelSetData::ExpandNodalPolynomial(data.GetGeometry(),centered,coordinates[component]);
-    gradient[component] = data.GetDerivativeCoefficients(component);
+  bool affine = true;
+  std::array<std::array<long double,3>,3> jacobian = {};
+  std::vector<std::vector<long double>> coordinates(dimension);
+  for(unsigned physical = 0; physical < dimension; ++physical) {
+    std::vector<long double> centered(geometry[physical].size());
+    for(unsigned node = 0; node < centered.size(); ++node) centered[node] = static_cast<long double>(geometry[physical][node])-geometry[physical][0];
+    CutFemLevelSetData::ExpandNodalPolynomial(data.GetGeometry(),centered,coordinates[physical]);
+    for(unsigned n = 1; n < coordinates[physical].size(); ++n) {
+      if(coordinates[physical][n] == 0) continue;
+      if(n == 1) jacobian[physical][dimension-1] = coordinates[physical][n];
+      else if(n == 3) jacobian[physical][dimension-2] = coordinates[physical][n];
+      else if(dimension == 3 && n == 9) jacobian[physical][0] = coordinates[physical][n];
+      else affine = false;
+    }
   }
-  if(dimension == 2) {
-    std::vector<std::vector<std::vector<long double>>> g(2,std::vector<std::vector<long double>>(3,std::vector<long double>(3))), x = g;
-    for(unsigned component = 0; component < 2; ++component) for(unsigned i = 0; i < 3; ++i) for(unsigned j = 0; j < 3; ++j) { g[component][i][j] = gradient[component][3*i+j]; x[component][i][j] = coordinates[component][3*i+j]; }
-    SurfaceGradientCofactor2D(g,x,1,1);
+  if(affine && dimension == 2) workspace.constantCofactor = {jacobian[1][1],-jacobian[1][0],-jacobian[0][1],jacobian[0][0],0,0,0,0,0};
+  else if(affine) {
+    for(unsigned physical = 0; physical < 3; ++physical) for(unsigned reference = 0; reference < 3; ++reference) {
+      const unsigned p = (physical+1)%3, q = (physical+2)%3, r = (reference+1)%3, t = (reference+2)%3;
+      workspace.constantCofactor[3*physical+reference] = std::fma(-jacobian[p][t],jacobian[q][r],jacobian[p][r]*jacobian[q][t]);
+    }
+  }
+  else if(dimension == 3) SurfaceCofactor3D(coordinates,1,workspace.spatialCofactor);
+  else {
+    std::vector<std::vector<std::vector<long double>>> planar(2,std::vector<std::vector<long double>>(3,std::vector<long double>(3)));
+    for(unsigned component = 0; component < 2; ++component) for(unsigned i = 0; i < 3; ++i) std::copy_n(coordinates[component].begin()+3*i,3,planar[component][i].begin());
+    SurfaceCofactor2D(planar,1,1,workspace.planarCofactor);
+  }
+  workspace.affineGeometry = affine;
+  workspace.metricShape = data.GetGeometry();
+  workspace.metricGeometry = geometry;
+  workspace.metricNodes.clear();
+  ++workspace.statistics.geometryPreparations;
+  if(affine) ++workspace.statistics.affineGeometryPreparations;
+}
+
+inline void PrepareMetric(const CutFemLevelSetData& data, const std::vector<std::vector<double>>& geometry, PreparedMomentWorkspace& workspace) {
+  if(workspace.metricShape != data.GetGeometry() || workspace.metricGeometry != geometry) PrepareGeometry(data,geometry,workspace);
+  if(!data.GetNodalValues().empty() && workspace.metricNodes == data.GetNodalValues() && !workspace.metric.empty()) return;
+  const unsigned dimension = data.GetDimension();
+  if(workspace.affineGeometry) {
+    workspace.metricDegree = 2;
+    workspace.metric.resize(dimension);
+    for(unsigned physical = 0; physical < dimension; ++physical) {
+      std::vector<long double>& result = workspace.metric[physical];
+      result.assign(dimension == 2 ? 9 : 27,0);
+      for(unsigned column = 0; column < dimension; ++column) {
+        const unsigned reference = dimension == 2 && physical == 1 ? 1-column : column;
+        const long double factor = workspace.constantCofactor[dimension*physical+reference];
+        if(factor == 0) continue;
+        const std::vector<long double>& gradient = data.GetDerivativeCoefficients(reference);
+        for(unsigned n = 0; n < result.size(); ++n) if(gradient[n] != 0) result[n] = std::fma(factor,gradient[n],result[n]);
+      }
+    }
+  }
+  else if(dimension == 2) {
+    std::vector<std::vector<std::vector<long double>>> g(2,std::vector<std::vector<long double>>(3,std::vector<long double>(3)));
+    for(unsigned component = 0; component < 2; ++component) for(unsigned i = 0; i < 3; ++i) std::copy_n(data.GetDerivativeCoefficients(component).begin()+3*i,3,g[component][i].begin());
+    ApplySurfaceCofactor2D(g,workspace.planarCofactor);
     workspace.metricDegree = g[0].size()-1;
     workspace.metric.assign(2,std::vector<long double>((workspace.metricDegree+1)*(workspace.metricDegree+1)));
-    for(unsigned component = 0; component < 2; ++component) for(unsigned i = 0; i <= workspace.metricDegree; ++i) for(unsigned j = 0; j <= workspace.metricDegree; ++j) workspace.metric[component][(workspace.metricDegree+1)*i+j] = g[component][i][j];
+    for(unsigned component = 0; component < 2; ++component) for(unsigned i = 0; i <= workspace.metricDegree; ++i) std::copy(g[component][i].begin(),g[component][i].end(),workspace.metric[component].begin()+(workspace.metricDegree+1)*i);
   }
   else {
-    SurfaceGradientCofactor3D(gradient,coordinates,1);
-    workspace.metricDegree = SurfacePolynomialCubeSize(gradient[0].size())-1;
-    workspace.metric.swap(gradient);
+    workspace.metric.resize(3);
+    for(unsigned component = 0; component < 3; ++component) workspace.metric[component] = data.GetDerivativeCoefficients(component);
+    ApplySurfaceCofactor3D(workspace.metric,workspace.spatialCofactor);
+    workspace.metricDegree = SurfacePolynomialCubeSize(workspace.metric[0].size())-1;
   }
   TrimMetric(dimension,workspace.metric,workspace.metricDegree);
   workspace.metricNodes = data.GetNodalValues();
-  workspace.metricGeometry = geometry;
   ++workspace.metricRevision;
-  ++workspace.statistics.geometryPreparations;
+}
+
+// Repeated vertex values give barycentric monomial moments of an affine simplex cut by the positive B-spline recurrence.
+inline void AffineSimplexMoment(const std::array<unsigned,3>& power, const std::vector<double>& vertices, unsigned dimension, const std::array<unsigned,4>& order, std::vector<long double>& knots, std::vector<long double>& positive, std::vector<long double>& density, long double& h, long double& delta) {
+  unsigned count = 0;
+  long double measure = 1;
+  for(unsigned vertex = 0; vertex <= dimension; ++vertex) {
+    const unsigned original = order[vertex], exponent = original == 0 ? 0 : power[original-1];
+    for(unsigned copy = 0; copy <= exponent; ++copy) {
+      knots[count] = vertices[original];
+      positive[count] = knots[count] > 0 ? 1 : 0;
+      density[count] = 0;
+      if(count != 0) measure /= count;
+      if(copy != 0) measure *= copy;
+      ++count;
+    }
+  }
+  for(unsigned span = 1; span < count; ++span) for(unsigned i = 0; i+span < count; ++i) {
+    if(knots[i] > 0 || knots[i+span] < 0) { positive[i] = knots[i] > 0 ? 1 : 0; density[i] = 0; continue; }
+    const long double width = knots[i+span]-knots[i], left = -knots[i]/width, right = knots[i+span]/width;
+    positive[i] = left*positive[i]+right*positive[i+1];
+    density[i] = span == 1 ? 1/width : (left*density[i]+right*density[i+1])*span/(span-1);
+  }
+  h = measure*positive[0];
+  delta = measure*density[0];
+}
+
+inline bool AffineSimplexMoments(const CutFemLevelSetData& data, unsigned degree, const std::vector<std::vector<double>>* coordinates, bool surface, bool inverse, int normal, double absolute, double relative, PreparedMomentWorkspace& workspace, std::vector<long double>& h, std::vector<long double>& d) {
+  const unsigned dim = data.GetDimension();
+  const std::vector<double>& nodes = data.GetNodalValues();
+  if(data.GetGeometry() != TET && data.GetGeometry() != TRI) return false;
+  for(unsigned v = 0; v <= dim; ++v) if(nodes[v] == 0) return false;
+  const std::vector<long double>& power = data.GetPowerCoefficients();
+  for(unsigned n = 1; n < power.size(); ++n) if(n != 1 && n != 3 && n != 9 && power[n] != 0) return false;
+  long double factor = 1;
+  if(surface) {
+    std::array<long double,3> gradient = {};
+    if(coordinates != nullptr) {
+      PrepareMetric(data,*coordinates,workspace);
+      if(workspace.metricDegree != 0) return false;
+      for(unsigned axis = 0; axis < dim; ++axis) gradient[axis] = workspace.metric[axis][0];
+    }
+    else for(unsigned axis = 0; axis < dim; ++axis) gradient[axis] = data.GetDerivativeCoefficients(axis)[0];
+    long double norm = 0;
+    for(unsigned axis = 0; axis < dim; ++axis) norm = std::hypot(norm,gradient[axis]);
+    if(!(norm > 0) || !std::isfinite(norm)) return false;
+    factor = normal >= 0 ? gradient[normal]/norm : (inverse ? 1/norm : norm);
+  }
+  const unsigned count = dim == 3 ? (degree+1)*(degree+2)*(degree+3)/6 : (degree+1)*(degree+2)/2;
+  if(workspace.simplexPositive.size() != count || workspace.simplexNodes != nodes) {
+    std::array<unsigned,4> order = {0,1,2,3};
+    for(unsigned a = 0; a < dim; ++a) for(unsigned b = a+1; b <= dim; ++b) if(nodes[order[b]] < nodes[order[a]]) std::swap(order[a],order[b]);
+    std::vector<long double> knots(degree+dim+1), positive(knots.size()), density(knots.size());
+    workspace.simplexPositive.resize(count);
+    workspace.simplexDelta.resize(count);
+    for(unsigned i = 0; i <= degree; ++i) for(unsigned j = 0; i+j <= degree; ++j) for(unsigned k = 0; k <= (dim == 3 ? degree-i-j : 0); ++k) {
+      const unsigned n = UnitMomentIndex(dim,i,j,k);
+      AffineSimplexMoment({i,j,k},nodes,dim,order,knots,positive,density,workspace.simplexPositive[n],workspace.simplexDelta[n]);
+    }
+    workspace.simplexNodes = nodes;
+  }
+  const long double rounding = 64*(degree+dim+1)*(degree+dim+1)*std::numeric_limits<long double>::epsilon();
+  h = workspace.simplexPositive;
+  d.resize(count);
+  for(unsigned n = 0; n < count; ++n) {
+    d[n] = factor*workspace.simplexDelta[n];
+    if(!std::isfinite(d[n]) || rounding*std::abs(d[n]) > absolute+relative*std::abs(d[n]) || rounding*h[n] > absolute+relative*h[n]) return false;
+  }
+  return true;
 }
 
 inline void PlanarPolicy(const CutFemLevelSetData& data, const std::vector<std::vector<long double>>* metric, unsigned degree, std::vector<std::vector<std::vector<long double>>>& output) {

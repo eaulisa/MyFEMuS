@@ -81,17 +81,19 @@ inline void SurfacePolynomialAccumulateProduct2D(const std::vector<std::vector<l
   }
 }
 
-inline void SurfaceGradientCofactor2D(std::vector<std::vector<std::vector<long double>>>& gradient, const std::vector<std::vector<std::vector<long double>>>& coordinatePolynomials, long double firstFactor, long double secondFactor) {
-  if(gradient.size() != 2 || coordinatePolynomials.size() != 2) throw std::invalid_argument("A planar surface cofactor requires two components.");
-  const std::vector<std::vector<long double>> firstFirst = SurfacePolynomialDerivative2D(coordinatePolynomials[0],0,firstFactor);
-  const std::vector<std::vector<long double>> firstSecond = SurfacePolynomialDerivative2D(coordinatePolynomials[0],1,secondFactor);
-  const std::vector<std::vector<long double>> secondFirst = SurfacePolynomialDerivative2D(coordinatePolynomials[1],0,firstFactor);
-  const std::vector<std::vector<long double>> secondSecond = SurfacePolynomialDerivative2D(coordinatePolynomials[1],1,secondFactor);
+inline void SurfaceCofactor2D(const std::vector<std::vector<std::vector<long double>>>& coordinates, long double firstFactor, long double secondFactor, std::array<std::vector<std::vector<long double>>,4>& cofactor) {
+  cofactor[0] = SurfacePolynomialDerivative2D(coordinates[1],1,secondFactor);
+  cofactor[1] = SurfacePolynomialDerivative2D(coordinates[1],0,-firstFactor);
+  cofactor[2] = SurfacePolynomialDerivative2D(coordinates[0],1,-secondFactor);
+  cofactor[3] = SurfacePolynomialDerivative2D(coordinates[0],0,firstFactor);
+}
+
+inline void ApplySurfaceCofactor2D(std::vector<std::vector<std::vector<long double>>>& gradient, const std::array<std::vector<std::vector<long double>>,4>& cofactor) {
   std::vector<std::vector<std::vector<long double>>> transformed(2);
-  SurfacePolynomialAccumulateProduct2D(secondSecond,gradient[0],1.0L,transformed[0]);
-  SurfacePolynomialAccumulateProduct2D(secondFirst,gradient[1],-1.0L,transformed[0]);
-  SurfacePolynomialAccumulateProduct2D(firstFirst,gradient[1],1.0L,transformed[1]);
-  SurfacePolynomialAccumulateProduct2D(firstSecond,gradient[0],-1.0L,transformed[1]);
+  SurfacePolynomialAccumulateProduct2D(cofactor[0],gradient[0],1,transformed[0]);
+  SurfacePolynomialAccumulateProduct2D(cofactor[1],gradient[1],1,transformed[0]);
+  SurfacePolynomialAccumulateProduct2D(cofactor[3],gradient[1],1,transformed[1]);
+  SurfacePolynomialAccumulateProduct2D(cofactor[2],gradient[0],1,transformed[1]);
   unsigned side = 1;
   for(unsigned component = 0; component < 2; ++component) {
     SurfacePolynomialTrim2D(transformed[component]);
@@ -103,6 +105,13 @@ inline void SurfaceGradientCofactor2D(std::vector<std::vector<std::vector<long d
     for(unsigned i = 0; i < side; ++i) transformed[component][i].resize(side,0.0L);
   }
   gradient.swap(transformed);
+}
+
+inline void SurfaceGradientCofactor2D(std::vector<std::vector<std::vector<long double>>>& gradient, const std::vector<std::vector<std::vector<long double>>>& coordinates, long double firstFactor, long double secondFactor) {
+  if(gradient.size() != 2 || coordinates.size() != 2) throw std::invalid_argument("A planar surface metric requires two components.");
+  std::array<std::vector<std::vector<long double>>,4> cofactor;
+  SurfaceCofactor2D(coordinates,firstFactor,secondFactor,cofactor);
+  ApplySurfaceCofactor2D(gradient,cofactor);
 }
 
 inline void SurfacePolynomialResizeCube(std::vector<long double>& polynomial, unsigned side) {
@@ -171,27 +180,22 @@ inline void SurfacePolynomialAccumulateProduct3D(const std::vector<long double>&
   }
 }
 
-inline void SurfaceGradientCofactor3D(std::vector<std::vector<long double>>& gradient, const std::vector<std::vector<long double>>& coordinatePolynomials, long double derivativeFactor) {
-  if(gradient.size() != 3 || coordinatePolynomials.size() != 3) throw std::invalid_argument("A spatial surface cofactor requires three components.");
-  std::vector<std::vector<std::vector<long double>>> jacobian(3,std::vector<std::vector<long double>>(3));
-  for(unsigned physical = 0; physical < 3; ++physical) {
-    SurfacePolynomialCubeSize(static_cast<unsigned>(gradient[physical].size()));
-    for(unsigned reference = 0; reference < 3; ++reference) jacobian[physical][reference] = SurfacePolynomialDerivative3D(coordinatePolynomials[physical],reference,derivativeFactor);
+inline void SurfaceCofactor3D(const std::vector<std::vector<long double>>& coordinates, long double derivativeFactor, std::array<std::vector<long double>,9>& cofactor) {
+  std::array<std::array<std::vector<long double>,3>,3> jacobian;
+  for(unsigned physical = 0; physical < 3; ++physical) for(unsigned reference = 0; reference < 3; ++reference) jacobian[physical][reference] = SurfacePolynomialDerivative3D(coordinates[physical],reference,derivativeFactor);
+  for(unsigned physical = 0; physical < 3; ++physical) for(unsigned reference = 0; reference < 3; ++reference) {
+    const unsigned p = (physical+1)%3, q = (physical+2)%3, r = (reference+1)%3, t = (reference+2)%3;
+    std::vector<long double>& minor = cofactor[3*physical+reference];
+    minor.clear();
+    SurfacePolynomialAccumulateProduct3D(jacobian[p][r],jacobian[q][t],1,minor);
+    SurfacePolynomialAccumulateProduct3D(jacobian[p][t],jacobian[q][r],-1,minor);
+    SurfacePolynomialTrim3D(minor);
   }
+}
+
+inline void ApplySurfaceCofactor3D(std::vector<std::vector<long double>>& gradient, const std::array<std::vector<long double>,9>& cofactor) {
   std::vector<std::vector<long double>> transformed(3);
-  for(unsigned physical = 0; physical < 3; ++physical) {
-    for(unsigned reference = 0; reference < 3; ++reference) {
-      const unsigned firstPhysical = (physical+1U)%3U;
-      const unsigned secondPhysical = (physical+2U)%3U;
-      const unsigned firstReference = (reference+1U)%3U;
-      const unsigned secondReference = (reference+2U)%3U;
-      std::vector<long double> minor;
-      SurfacePolynomialAccumulateProduct3D(jacobian[firstPhysical][firstReference],jacobian[secondPhysical][secondReference],1.0L,minor);
-      SurfacePolynomialAccumulateProduct3D(jacobian[firstPhysical][secondReference],jacobian[secondPhysical][firstReference],-1.0L,minor);
-      SurfacePolynomialTrim3D(minor);
-      SurfacePolynomialAccumulateProduct3D(minor,gradient[reference],1.0L,transformed[physical]);
-    }
-  }
+  for(unsigned physical = 0; physical < 3; ++physical) for(unsigned reference = 0; reference < 3; ++reference) SurfacePolynomialAccumulateProduct3D(cofactor[3*physical+reference],gradient[reference],1,transformed[physical]);
   unsigned side = 1;
   for(unsigned component = 0; component < 3; ++component) {
     SurfacePolynomialTrim3D(transformed[component]);
@@ -199,6 +203,13 @@ inline void SurfaceGradientCofactor3D(std::vector<std::vector<long double>>& gra
   }
   for(unsigned component = 0; component < 3; ++component) SurfacePolynomialResizeCube(transformed[component],side);
   gradient.swap(transformed);
+}
+
+inline void SurfaceGradientCofactor3D(std::vector<std::vector<long double>>& gradient, const std::vector<std::vector<long double>>& coordinates, long double derivativeFactor) {
+  if(gradient.size() != 3 || coordinates.size() != 3) throw std::invalid_argument("A spatial surface metric requires three components.");
+  std::array<std::vector<long double>,9> cofactor;
+  SurfaceCofactor3D(coordinates,derivativeFactor,cofactor);
+  ApplySurfaceCofactor3D(gradient,cofactor);
 }
 
 inline long double SurfacePolynomialValue(const std::vector<std::vector<long double>>& polynomial, long double first, long double second) {

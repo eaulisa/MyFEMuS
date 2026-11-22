@@ -16,6 +16,7 @@ target_include_directories(MultiPhase_ex47 SYSTEM PRIVATE "${EX47_EIGEN_INCLUDE_
 file(GLOB EX47_QUADRATURE_SOURCES "${EX47_REPOSITORY_ROOT}/src/quadrature/*Gauss*Points.cpp")
 target_sources(MultiPhase_ex47 PRIVATE ${EX47_QUADRATURE_SOURCES})
 
+target_sources(MultiPhase_ex47 PRIVATE "${EX47_REPOSITORY_ROOT}/unittests/testCutFemWeightLSNative/nodal_families.cpp")
 target_compile_features(MultiPhase_ex47 PRIVATE cxx_std_14)
 find_path(EX47_BOOST_INCLUDE_DIR boost/multiprecision/cpp_bin_float.hpp HINTS "${BOOST_INCLUDEDIR}" "${BOOST_ROOT}" ${Boost_INCLUDE_DIRS} ENV BOOST_INCLUDEDIR ENV BOOST_ROOT)
 if(NOT EX47_BOOST_INCLUDE_DIR)

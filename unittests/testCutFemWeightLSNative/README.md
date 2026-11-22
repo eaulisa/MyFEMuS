@@ -14,3 +14,5 @@ Element 74158 also checks that an independent volume-and-tangential call complet
 The previous primitive-interface suite is retained in `old/` for reference.
 It belongs to the implementation archived under `src/quadrature/cutfem_ls/old/`
 and is excluded from the active build.
+
+Run `MultiPhase_ex47 --test-nodal-families` for unit-domain, FEMuS basis, mixed geometry, and rounding checks. Use `--benchmark-nodal-families` for paired degree-five timings on planar, curved, and boundary-crossing cuts. The HEX fixture test also replays each cut with HEX8 and HEX20 fields on its recorded geometry.

@@ -1,0 +1,298 @@
+#include "Basis.hpp"
+#include "CutFemWeight_LS.hpp"
+#include <chrono>
+#include <iomanip>
+#include <iostream>
+#include <random>
+
+std::unique_ptr<femus::basis> MakeBasis(GeomElType geometry, FEOrder family);
+unsigned Dimension(GeomElType geometry);
+long double UnitNode(const femus::basis& basis, unsigned node, unsigned axis);
+long double ReferenceValue(const femus::basis& basis, const std::vector<double>& nodal, const std::vector<long double>& point, int derivative);
+std::vector<long double> RandomPoint(GeomElType geometry, std::mt19937& random);
+void Check(bool condition, const std::string& description);
+void CheckNear(long double actual, long double expected, long double tolerance, const std::string& description);
+
+namespace {
+
+std::vector<double> Prolong(const femus::basis& basis, const std::vector<double>& values, GeomElType geometry, const femus::basis& enriched) {
+  std::vector<double> result(CutFemLevelSetData::NodalCount(geometry,SECOND));
+  std::copy(values.begin(),values.end(),result.begin());
+  std::vector<long double> point(Dimension(geometry));
+  for(unsigned n = values.size(); n < result.size(); ++n) {
+    for(unsigned d = 0; d < point.size(); ++d) point[d] = UnitNode(enriched,n,d);
+    result[n] = ReferenceValue(basis,values,point,-1);
+  }
+  return result;
+}
+
+void TestSpace(GeomElType geometry, FEOrder family, const femus::basis& basis, std::mt19937& random) {
+  const unsigned dimension = Dimension(geometry), count = CutFemLevelSetData::NodalCount(geometry,family);
+  std::uniform_real_distribution<double> distribution(-1,1);
+  for(unsigned trial = 0; trial < 3; ++trial) {
+    std::vector<double> nodal(count);
+    for(double& value : nodal) value = distribution(random);
+    const CutFemLevelSetData data(geometry,nodal);
+    for(unsigned sample = 0; sample < 12; ++sample) {
+      const std::vector<long double> point = RandomPoint(geometry,random);
+      const long double expected = ReferenceValue(basis,nodal,point,-1);
+      CheckNear(data.Evaluate(point),expected,3e-14L,"native FEMuS value");
+      CheckNear(data.EvaluateBernstein(point),expected,3e-14L,"Bernstein value");
+      for(unsigned axis = 0; axis < dimension; ++axis) CheckNear(data.EvaluateDerivative(axis,point),ReferenceValue(basis,nodal,point,axis),4e-14L,"native FEMuS derivative");
+    }
+    for(unsigned axis = 0; dimension > 1 && axis < dimension; ++axis) {
+      CutFemLevelSetData slice;
+      data.Restrict(axis,0.375L,slice);
+      const std::vector<long double> point = RandomPoint(slice.GetGeometry(),random), parent = slice.MapToParent(point);
+      CheckNear(slice.Evaluate(point),ReferenceValue(basis,nodal,parent,-1),4e-14L,"native restriction");
+      CheckNear(slice.EvaluateBernstein(point),slice.Evaluate(point),2e-15L,"Bernstein restriction");
+      for(unsigned d = 0; d < dimension; ++d) CheckNear(slice.GetRootGradient(point)[d],ReferenceValue(basis,nodal,parent,d),4e-14L,"restricted physical component");
+      if(dimension == 3) {
+        CutFemLevelSetData line;
+        slice.Restrict(0,0.625L,line);
+        const std::vector<long double> root = slice.MapToParent(line.MapToParent({0.25L}));
+        CheckNear(line.Evaluate({0.25L}),ReferenceValue(basis,nodal,root,-1),4e-14L,"two restrictions");
+      }
+    }
+    if(geometry == TET || geometry == TRI || geometry == WEDGE) {
+      CutFemLevelSetData chart;
+      data.PermuteSimplexVertices({1,0,2,3},chart);
+      const std::vector<long double> point = RandomPoint(geometry,random);
+      CheckNear(chart.Evaluate(point),ReferenceValue(basis,nodal,chart.MapToParent(point),-1),4e-14L,"simplex chart");
+    }
+  }
+  if(family == FIRST) {
+    std::vector<double> positive(count,1);
+    const CutFemLevelSetData full(geometry,positive);
+    Check(full.GetPhase() == 1 && !full.HasPowerCoefficients(),"vertex sign certificate");
+    positive[0] = 0;
+    Check(CutFemLevelSetData(geometry,positive).GetPhase() == 0,"vertex contact");
+  }
+}
+
+std::vector<double> Cut(GeomElType geometry, FEOrder family, const femus::basis& basis, unsigned cut) {
+  std::vector<double> result(CutFemLevelSetData::NodalCount(geometry,family));
+  const unsigned dimension = Dimension(geometry);
+  for(unsigned n = 0; n < result.size(); ++n) {
+    std::array<long double,3> p = {};
+    for(unsigned d = 0; d < dimension; ++d) p[d] = UnitNode(basis,n,d);
+    const long double transverse = dimension == 1 ? 0 : p[0], second = dimension == 3 ? p[1] : 0, height = p[dimension-1];
+    result[n] = height-0.375L+0.125L*transverse+0.09375L*second;
+    if(cut == 1) result[n] += 0.125L*transverse*height+0.0625L*second*transverse-0.03125L*second*height+(family == FIRST ? 0 : 0.15625L*height*height-0.09375L*transverse*transverse);
+    if(cut == 2) result[n] += 0.75L*transverse+0.375L*second-0.1875L+0.125L*transverse*height;
+  }
+  return result;
+}
+
+std::vector<std::vector<double>> Coordinates(GeomElType geometry, FEOrder family, const femus::basis& basis, bool curved) {
+  const unsigned dimension = Dimension(geometry), count = CutFemLevelSetData::NodalCount(geometry,family);
+  std::vector<std::vector<double>> result(dimension,std::vector<double>(count));
+  for(unsigned n = 0; n < count; ++n) {
+    std::array<long double,3> p = {};
+    for(unsigned d = 0; d < dimension; ++d) p[d] = UnitNode(basis,n,d);
+    for(unsigned d = 0; d < dimension; ++d) result[d][n] = 3*p[d]+(dimension > 1 ? 0.75L*p[(d+1)%dimension] : 0)+(curved ? 0.0625L*p[d]*p[(d+1)%dimension]+0.03125L*p[d]*p[d] : 0);
+  }
+  return result;
+}
+
+void Weights(CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad>& rule, const std::vector<double>& nodal, const std::vector<std::vector<double>>& geometry, std::vector<std::vector<double>>& weights, double tolerance = 1e-9) {
+  weights.resize(2);
+  if(rule.GetDimension() == 3) {
+    std::vector<std::vector<double>> normals;
+    rule.GetTangentialAndNormalSurfaceWeightsFromNodalGeometry(nodal,geometry,weights[0],weights[1],normals,tolerance,tolerance);
+    weights.insert(weights.end(),normals.begin(),normals.end());
+  }
+  else rule.GetTangentialSurfaceWeightsFromNodalGeometry(nodal,geometry,weights[0],weights[1],tolerance,tolerance);
+}
+
+void CompareMoments(const CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad>& rule, GeomElType shape, const std::vector<std::vector<double>>& a, const std::vector<std::vector<double>>& b, long double tolerance = 1e-9L) {
+  const unsigned dim = rule.GetDimension(), q = rule.GetCutFEMQuadratureOrder();
+  const long double scale = shape == WEDGE ? 2 : (shape == HEX || shape == QUAD || shape == LINE ? 1U<<dim : 1);
+  for(unsigned i = 0; i <= q; ++i) for(unsigned j = 0; j <= (dim > 1 ? q-i : 0); ++j) for(unsigned k = 0; k <= (dim == 3 ? q-i-j : 0); ++k) {
+    std::vector<long double> difference(a.size(),0), expected(b.size(),0);
+    for(unsigned g = 0; g < rule.GetGaussQuadraturePointNumber(); ++g) {
+      long double basis = rule.GetGaussWeightPointer()[g]/scale;
+      const unsigned exponent[3] = {i,j,k};
+      for(unsigned d = 0; d < dim; ++d) {
+        long double x = rule.GetGaussCoordinatePointer(d)[g];
+        if(shape == HEX || shape == QUAD || shape == LINE || (shape == WEDGE && d == 2)) x = (1+x)/2;
+        basis *= std::pow(x,exponent[d]);
+      }
+      for(unsigned m = 0; m < a.size(); ++m) { difference[m] += basis*(a[m][g]-b[m][g]); expected[m] += basis*b[m][g]; }
+    }
+    for(unsigned m = 0; m < a.size(); ++m) CheckNear(difference[m]+expected[m],expected[m],tolerance,"fitted unit moment versus enriched cut");
+  }
+}
+
+long double UnitMoment(GeomElType shape, const std::array<unsigned,3>& power) {
+  const unsigned dim = Dimension(shape), simplex = shape == TET ? 3 : (shape == WEDGE || shape == TRI ? 2 : 0);
+  long double measure = 1;
+  unsigned total = simplex;
+  for(unsigned d = 0; d < dim; ++d) {
+    if(d < simplex) { total += power[d]; for(unsigned p = 2; p <= power[d]; ++p) measure *= p; }
+    else measure /= power[d]+1;
+  }
+  for(unsigned p = 2; p <= total; ++p) measure /= p;
+  return measure;
+}
+
+void CheckUnitDomain(GeomElType shape, FEOrder family, CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad>& rule) {
+  const unsigned dim = Dimension(shape), degree = rule.GetCutFEMQuadratureOrder();
+  std::vector<double> nodal(CutFemLevelSetData::NodalCount(shape,family),1), weights, delta;
+  std::vector<long double> h,d;
+  rule.GetWeightsFromNodalValues(nodal,weights,delta);
+  rule.GetLastIntegratedMoments(h,d);
+  for(unsigned i = 0; i <= degree; ++i) for(unsigned j = 0; j <= (dim > 1 ? degree-i : 0); ++j) for(unsigned k = 0; k <= (dim > 2 ? degree-i-j : 0); ++k) {
+    const unsigned n = FELevelSetMoments::UnitMomentIndex(dim,i,j,k);
+    CheckNear(h[n],UnitMoment(shape,{i,j,k}),5e-15L,"unit reference full-cell monomial");
+    CheckNear(d[n],0,1e-18L,"uncut surface");
+  }
+}
+
+void CheckSimplexCut(GeomElType shape, CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad>& rule) {
+  const unsigned dim = Dimension(shape), degree = rule.GetCutFEMQuadratureOrder();
+  for(long double radius : {0.25L,0.0000152587890625L}) for(int sign : {-1,1}) {
+    std::vector<double> nodal(dim+1,sign*(radius-1)), weights, delta;
+    nodal[0] = sign*radius;
+    std::vector<long double> h,d;
+    rule.GetWeightsFromNodalValues(nodal,weights,delta,1e-14,1e-14);
+    rule.GetLastIntegratedMoments(h,d);
+    for(unsigned i = 0; i <= degree; ++i) for(unsigned j = 0; i+j <= degree; ++j) for(unsigned k = 0; k <= (dim == 3 ? degree-i-j : 0); ++k) {
+      const unsigned n = FELevelSetMoments::UnitMomentIndex(dim,i,j,k), power = i+j+k+dim;
+      const long double full = UnitMoment(shape,{i,j,k}), inside = full*std::pow(radius,power), density = full*power*std::pow(radius,power-1);
+      const long double reference = sign > 0 ? inside : full-inside;
+      Check(std::abs(h[n]-reference) <= 2e-16L*reference && std::abs(d[n]-density) <= 2e-16L*density,"affine simplex cap and delta monomials");
+    }
+  }
+}
+
+void CheckMetricCache(GeomElType shape, FEOrder family, const femus::basis& basis) {
+  const unsigned dim = Dimension(shape);
+  if(dim < 2) return;
+  const std::vector<double> nodal = Cut(shape,family,basis,1);
+  CutFemLevelSetData data(shape,nodal);
+  FELevelSetMoments::PreparedMomentWorkspace workspace;
+  for(FEOrder mappingFamily : {FIRST,SERENDIPITY,SECOND}) {
+    const std::unique_ptr<femus::basis> mapping = MakeBasis(shape,mappingFamily);
+    std::vector<std::vector<double>> coordinates = Coordinates(shape,mappingFamily,*mapping,false);
+    unsigned long long affine = workspace.statistics.affineGeometryPreparations, preparations = workspace.statistics.geometryPreparations;
+    FELevelSetMoments::PrepareMetric(data,coordinates,workspace);
+    Check(workspace.statistics.affineGeometryPreparations == affine+1 && workspace.statistics.geometryPreparations == preparations+1,"affine map detected at its own order");
+    std::vector<double> revised = nodal;
+    revised[0] += 0.015625;
+    CutFemLevelSetData changed(shape,revised);
+    FELevelSetMoments::PrepareMetric(changed,coordinates,workspace);
+    Check(workspace.statistics.geometryPreparations == preparations+1,"Jacobian survives a level-set change");
+    preparations = workspace.statistics.geometryPreparations;
+    const unsigned changedNode = coordinates[0].size() == CutFemLevelSetData::NodalCount(shape,FIRST) ? 2U : static_cast<unsigned>(coordinates[0].size()-1);
+    coordinates[0][changedNode] = std::nextafter(coordinates[0][changedNode],1.0e6);
+    FELevelSetMoments::PrepareMetric(changed,coordinates,workspace);
+    Check(workspace.statistics.geometryPreparations == preparations+1,"coordinate change invalidates cofactor");
+    if(mappingFamily == FIRST && (shape == TRI || shape == TET)) continue;
+    Check(!workspace.affineGeometry,"near-affine geometry retains its curvature");
+    const std::vector<long double> point(dim,0.1875L);
+    std::array<std::array<long double,3>,3> jacobian = {};
+    for(unsigned d = 0; d < dim; ++d) for(unsigned axis = 0; axis < dim; ++axis) jacobian[d][axis] = ReferenceValue(*mapping,coordinates[d],point,axis);
+    const std::vector<long double> gradient = changed.GetGradient(point);
+    for(unsigned d = 0; d < dim; ++d) {
+      long double exact = 0;
+      for(unsigned axis = 0; axis < dim; ++axis) {
+        const unsigned a = (d+1)%dim, b = (d+2)%dim, u = (axis+1)%dim, v = (axis+2)%dim;
+        const long double cofactor = dim == 2 ? (d == axis ? 1 : -1)*jacobian[a][u] : jacobian[a][u]*jacobian[b][v]-jacobian[a][v]*jacobian[b][u];
+        exact += cofactor*gradient[axis];
+      }
+      CheckNear(CutFemLevelSetData::EvaluatePolynomial(workspace.metric[d],dim,workspace.metricDegree,point),exact,8e-14L,"independent physical cofactor");
+    }
+    FELevelSetMoments::PrepareMetric(data,coordinates,workspace);
+    Check(workspace.statistics.geometryPreparations == preparations+1,"curved cofactor survives a level-set change");
+  }
+}
+
+void TestFittedRounding() {
+  CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad> fitted(HEX,4,"legendre");
+  CutFemWeight_LS<boost::multiprecision::cpp_bin_float_quad,boost::multiprecision::cpp_bin_float_quad> reference(HEX,4,"legendre");
+  for(int scale : {-450,-30,0,40,450}) {
+    std::vector<long double> positive(35), surface(35);
+    for(unsigned n = 0; n < positive.size(); ++n) { positive[n] = std::ldexp(1.0L/(n+1),scale); surface[n] = std::ldexp(n%2 == 0 ? 1.0L/(2*n+1) : -1.0L/(n+1),scale); }
+    std::vector<double> h,d;
+    std::vector<boost::multiprecision::cpp_bin_float_quad> exactH,exactD;
+    fitted.GetWeightsFromExternalMoments(positive,surface,h,d);
+    reference.GetWeightsFromExternalMoments(positive,surface,exactH,exactD);
+    for(unsigned n = 0; n < h.size(); ++n) Check(h[n] == static_cast<double>(exactH[n]) && d[n] == static_cast<double>(exactD[n]),"fitted double rounding agrees with original high precision");
+  }
+}
+
+long double TimeWeights(CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad>& rule, const std::vector<double>& nodal, const std::vector<std::vector<double>>& geometry, unsigned step, std::vector<std::vector<double>>& weights) {
+  std::vector<double> shifted = nodal;
+  for(double& value : shifted) value += std::ldexp(static_cast<double>(step),-18);
+  const auto start = std::chrono::steady_clock::now();
+  Weights(rule,shifted,geometry,weights);
+  return std::chrono::duration<long double,std::milli>(std::chrono::steady_clock::now()-start).count();
+}
+
+}
+
+void TestNodalFamilies(bool benchmark) {
+  std::mt19937 random(69829);
+  if(!benchmark) TestFittedRounding();
+  const char* shapes[6] = {"HEX","TET","WEDGE","QUAD","TRI","LINE"};
+  if(benchmark) std::cout << "shape cut reduced_ms enriched_ms speedup\n";
+  for(GeomElType shape : {LINE,TRI,QUAD,TET,WEDGE,HEX}) {
+    const std::unique_ptr<femus::basis> enriched = MakeBasis(shape,SECOND);
+    const unsigned q = benchmark ? 5 : 3;
+    CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad> native(shape,q,"legendre"), reference(shape,q,"legendre");
+    if(!benchmark) { CheckUnitDomain(shape,SECOND,native); if(shape == TRI || shape == TET) CheckSimplexCut(shape,native); }
+    for(FEOrder family : {FIRST,SERENDIPITY}) {
+      if(shape == LINE && family == SERENDIPITY) continue;
+      const std::unique_ptr<femus::basis> basis = MakeBasis(shape,family);
+      if(!benchmark) { TestSpace(shape,family,*basis,random); CheckUnitDomain(shape,family,native); CheckMetricCache(shape,family,*basis); }
+      for(unsigned cut = 0; cut < 3; ++cut) {
+        const std::vector<double> nodal = Cut(shape,family,*basis,cut), elevated = Prolong(*basis,nodal,shape,*enriched);
+        const FEOrder coordinateFamily = benchmark ? SECOND : (cut == 0 ? FIRST : (cut == 1 ? SERENDIPITY : SECOND));
+        const std::unique_ptr<femus::basis> mapping = MakeBasis(shape,coordinateFamily);
+        const std::vector<std::vector<double>> coords = Coordinates(shape,coordinateFamily,*mapping,!benchmark && cut != 0);
+        std::vector<std::vector<double>> upper = coords, actual, expected;
+        for(std::vector<double>& component : upper) component = Prolong(*mapping,component,shape,*enriched);
+        const unsigned long long warnings = FELevelSetMoments::QuadratureWarningCount();
+        const unsigned repeats = benchmark ? 7 : 1;
+        std::vector<long double> lowerTimes, higherTimes;
+        for(unsigned r = 0; r < repeats; ++r) {
+          if(r%2 == 0) { lowerTimes.push_back(TimeWeights(native,nodal,coords,r,actual)); higherTimes.push_back(TimeWeights(reference,elevated,upper,r,expected)); }
+          else { higherTimes.push_back(TimeWeights(reference,elevated,upper,r,expected)); lowerTimes.push_back(TimeWeights(native,nodal,coords,r,actual)); }
+          CompareMoments(native,shape,actual,expected);
+        }
+        if(!benchmark && cut == 1 && (shape == TET || shape == TRI)) {
+          native.SetIntegrationDirection(shape == TET ? 1 : 3);
+          Weights(native,nodal,coords,actual);
+          CompareMoments(native,shape,actual,expected);
+          native.SetIntegrationDirection(0);
+        }
+        Check(warnings == FELevelSetMoments::QuadratureWarningCount(),"quadrature accuracy on native family");
+        if(benchmark) {
+          std::sort(lowerTimes.begin(),lowerTimes.end());
+          std::sort(higherTimes.begin(),higherTimes.end());
+          const long double lower = lowerTimes[repeats/2], higher = higherTimes[repeats/2];
+          std::cout << shapes[shape] << nodal.size() << ' ' << cut << ' ' << std::setprecision(5) << lower << ' ' << higher << ' ' << higher/lower << '\n';
+        }
+      }
+    }
+  }
+  if(!benchmark) std::cout << "Native FEMuS family checks passed.\n";
+}
+
+void TestReducedHexCut(const std::vector<double>& recorded, const std::vector<std::vector<double>>& coordinates) {
+  static CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad> reduced(HEX,5,"legendre"), enriched(HEX,5,"legendre");
+  static const femus::HexBiquadratic full;
+  static const femus::HexLinear linear;
+  static const femus::HexQuadratic quadratic;
+  for(FEOrder family : {FIRST,SERENDIPITY}) {
+    const std::vector<double> nodal(recorded.begin(),recorded.begin()+CutFemLevelSetData::NodalCount(HEX,family));
+    const femus::basis& basis = family == FIRST ? static_cast<const femus::basis&>(linear) : static_cast<const femus::basis&>(quadratic);
+    std::vector<std::vector<double>> actual, expected;
+    const unsigned long long warnings = FELevelSetMoments::QuadratureWarningCount();
+    Weights(reduced,nodal,coordinates,actual,1e-8);
+    Weights(enriched,Prolong(basis,nodal,HEX,full),coordinates,expected,1e-8);
+    Check(warnings == FELevelSetMoments::QuadratureWarningCount(),"projected HEX quadrature accuracy");
+    CompareMoments(reduced,HEX,actual,expected,1e-8L);
+  }
+}

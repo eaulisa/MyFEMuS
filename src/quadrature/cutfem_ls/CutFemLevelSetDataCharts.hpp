@@ -7,6 +7,7 @@ inline const std::vector<std::array<long double,3>>& CutFemLevelSetData::Referen
 }
 
 inline void CutFemLevelSetData::ExpandUnit(GeomElType geometry, const std::vector<long double>& nodal, std::vector<long double>& coefficient) {
+  if(nodal.size() != NodeCount(geometry)) { ExpandLower(geometry,NodalFamily(geometry,nodal.size()),nodal,coefficient); return; }
   if(geometry == LINE || geometry == QUAD || geometry == HEX) ExpandTensor(geometry,nodal,coefficient);
   else if(geometry == TRI) ExpandTriangle(nodal,coefficient);
   else if(geometry == TET) ExpandTetrahedron(nodal,coefficient);
@@ -38,10 +39,11 @@ inline std::array<std::array<std::array<long double,27>,27>,6> CutFemLevelSetDat
 }
 
 inline void CutFemLevelSetData::ExpandChartNodal(GeomElType geometry, const std::vector<long double>& nodal, std::vector<long double>& coefficient) {
-  static const std::array<std::array<std::array<long double,27>,27>,6> tables = BuildInterpolationTables();
+  if(nodal.size() != NodeCount(geometry)) { ExpandLower(geometry,NodalFamily(geometry,nodal.size()),nodal,coefficient); return; }
+  const std::array<std::array<long double,27>,27>& basis = NodalBasis(geometry,nodal.size());
   coefficient.assign(PolynomialSize(Dimension(geometry),2),0);
   std::array<long double,27> corrections = {};
-  for(unsigned node = 0; node < nodal.size(); ++node) for(unsigned power = 0; power < coefficient.size(); ++power) if(tables[static_cast<unsigned>(geometry)][node][power] != 0) Accumulate(nodal[node]*tables[static_cast<unsigned>(geometry)][node][power],coefficient[power],corrections[power]);
+  for(unsigned node = 0; node < nodal.size(); ++node) for(unsigned power = 0; power < coefficient.size(); ++power) if(basis[node][power] != 0) Accumulate(nodal[node]*basis[node][power],coefficient[power],corrections[power]);
 }
 
 inline void CutFemLevelSetData::EnsureBoundaryData() const {
@@ -52,7 +54,7 @@ inline void CutFemLevelSetData::EnsureBoundaryData() const {
     const std::vector<std::array<long double,3>>& nodes = ReferenceNodes(_geometry);
     for(unsigned boundary = 0; boundary < GetBoundaryCount(); ++boundary) {
       bool zero = true;
-      for(unsigned n = 0; n < nodes.size(); ++n) {
+      for(unsigned n = 0; n < _nodalValues.size(); ++n) {
         long double distance;
         if(_geometry == TRI || _geometry == TET || (_geometry == WEDGE && boundary < 3)) {
           distance = boundary == 0 ? 1-nodes[n][0]-nodes[n][1]-(_geometry == TET ? nodes[n][2] : 0) : nodes[n][boundary-1];
@@ -133,6 +135,7 @@ inline void CutFemLevelSetData::InitializeChart(CutFemLevelSetData& chart) const
   chart._initialized = true;
   chart._root = false;
   chart._nativeSpace = _nativeSpace;
+  chart._family = _family;
   chart._rootGradientAvailable = _rootGradientAvailable;
   chart._geometry = _geometry;
   chart._dimension = _dimension;
@@ -166,6 +169,7 @@ inline void CutFemLevelSetData::InitializeChart(CutFemLevelSetData& chart) const
 inline void CutFemLevelSetData::PreserveChartSource(CutFemLevelSetData& chart) const {
   if(!_nativeSpace) return;
   const std::vector<std::array<long double,3>>& nodes = ReferenceNodes(_geometry);
+  const unsigned count = NodalCount(_geometry,_family);
   if(!chart._chartSourceStorage || !chart._chartSourceStorage.unique()) chart._chartSourceStorage = std::make_shared<PolynomialSource>();
   std::shared_ptr<PolynomialSource> source = chart._chartSourceStorage;
   source->power.fill(0);
@@ -175,23 +179,23 @@ inline void CutFemLevelSetData::PreserveChartSource(CutFemLevelSetData& chart) c
   source->compensatedReady = false;
   source->geometry = chart._geometry;
   source->dimension = chart._dimension;
-  source->nodes = nodes.size();
+  source->nodes = count;
   std::copy(chart._power.begin(),chart._power.end(),source->power.begin());
   for(long double value : chart._power) source->norm += std::abs(value);
-  for(unsigned node = 0; node < nodes.size(); ++node) {
+  for(unsigned node = 0; node < count; ++node) {
     std::array<long double,3> point = {0,0,0};
     for(unsigned row = 0; row < _dimension; ++row) { point[row] = chart._parentOrigin[row]; for(unsigned column = 0; column < _dimension; ++column) point[row] += chart._parentMap[row][column]*nodes[node][column]; }
-    unsigned match = nodes.size();
-    for(unsigned candidate = 0; candidate < nodes.size(); ++candidate) { bool equal = true; for(unsigned axis = 0; axis < _dimension; ++axis) equal = equal && std::abs(nodes[candidate][axis]-point[axis]) <= 64*std::numeric_limits<long double>::epsilon(); if(equal) { match = candidate; break; } }
-    if(match == nodes.size()) throw std::logic_error("A supported chart must preserve the reference nodes.");
+    unsigned match = count;
+    for(unsigned candidate = 0; candidate < count; ++candidate) { bool equal = true; for(unsigned axis = 0; axis < _dimension; ++axis) equal = equal && std::abs(nodes[candidate][axis]-point[axis]) <= 64*std::numeric_limits<long double>::epsilon(); if(equal) { match = candidate; break; } }
+    if(match == count) throw std::logic_error("A supported chart must preserve the reference nodes.");
     if(_root) source->nodal[node] = _nodalValues[match];
-    else if(_source && _restrictionSteps == 0 && _source->nodes == nodes.size()) { const std::array<long double,2> value = _source->GetNodal(match); source->nodal[node] = value[0]; if(value[1] != 0) { if(source->nodalTail.empty()) source->nodalTail.resize(nodes.size(),0); source->nodalTail[node] = value[1]; } }
+    else if(_source && _restrictionSteps == 0 && _source->nodes == count) { const std::array<long double,2> value = _source->GetNodal(match); source->nodal[node] = value[0]; if(value[1] != 0) { if(source->nodalTail.empty()) source->nodalTail.resize(count,0); source->nodalTail[node] = value[1]; } }
     else {
       std::array<std::array<long double,2>,3> coordinate = {};
       for(unsigned axis = 0; axis < _dimension; ++axis) { const long double value = nodes[match][axis]; coordinate[axis] = {value,value == 1.0L/3 ? std::fma(-3.0L,value,1.0L)/3 : 0}; }
       const std::array<long double,2> value = CompensatedSourceValueAt(coordinate);
       source->nodal[node] = value[0];
-      if(value[1] != 0) { if(source->nodalTail.empty()) source->nodalTail.resize(nodes.size(),0); source->nodalTail[node] = value[1]; }
+      if(value[1] != 0) { if(source->nodalTail.empty()) source->nodalTail.resize(count,0); source->nodalTail[node] = value[1]; }
     }
   }
   chart._source = source;
@@ -262,15 +266,16 @@ inline void CutFemLevelSetData::PermuteSimplexVertices(const std::array<unsigned
   if(_geometry == WEDGE) chart._parentMap[2][2] = 1;
   if(_nativeSpace) {
     const std::vector<std::array<long double,3>>& nodes = ReferenceNodes(_geometry);
-    chart._chartNodal.resize(nodes.size());
+    const unsigned count = NodalCount(_geometry,_family);
+    chart._chartNodal.resize(count);
     std::vector<long double>& nodal = chart._chartNodal;
-    for(unsigned n = 0; n < nodes.size(); ++n) {
+    for(unsigned n = 0; n < count; ++n) {
       std::array<long double,3> point = {0,0,0};
       for(unsigned row = 0; row < _dimension; ++row) { point[row] = chart._parentOrigin[row]; for(unsigned column = 0; column < _dimension; ++column) point[row] += chart._parentMap[row][column]*nodes[n][column]; }
       if(_root) {
-        unsigned match = nodes.size();
-        for(unsigned candidate = 0; candidate < nodes.size(); ++candidate) { bool equal = true; for(unsigned axis = 0; axis < _dimension; ++axis) equal = equal && std::abs(nodes[candidate][axis]-point[axis]) <= 64*std::numeric_limits<long double>::epsilon(); if(equal) { match = candidate; break; } }
-        if(match == nodes.size()) throw std::logic_error("A supported vertex permutation must preserve the FEMuS nodes.");
+        unsigned match = count;
+        for(unsigned candidate = 0; candidate < count; ++candidate) { bool equal = true; for(unsigned axis = 0; axis < _dimension; ++axis) equal = equal && std::abs(nodes[candidate][axis]-point[axis]) <= 64*std::numeric_limits<long double>::epsilon(); if(equal) { match = candidate; break; } }
+        if(match == count) throw std::logic_error("A supported vertex permutation must preserve the FEMuS nodes.");
         nodal[n] = _nodalValues[match];
       }
       else nodal[n] = EvaluateUnchecked(_power.data(),_dimension,2,point.data());
@@ -278,7 +283,7 @@ inline void CutFemLevelSetData::PermuteSimplexVertices(const std::array<unsigned
     ExpandChartNodal(_geometry,nodal,chart._power);
     if(_rootGradientAvailable) for(unsigned component = 0; component < _rootDimension; ++component) {
       const std::vector<long double>& derivative = GetRootDerivative(component);
-      for(unsigned n = 0; n < nodes.size(); ++n) { std::array<long double,3> point = {0,0,0}; for(unsigned row = 0; row < _dimension; ++row) { point[row] = chart._parentOrigin[row]; for(unsigned column = 0; column < _dimension; ++column) point[row] += chart._parentMap[row][column]*nodes[n][column]; } nodal[n] = EvaluateUnchecked(derivative.data(),_dimension,2,point.data()); }
+      for(unsigned n = 0; n < count; ++n) { std::array<long double,3> point = {0,0,0}; for(unsigned row = 0; row < _dimension; ++row) { point[row] = chart._parentOrigin[row]; for(unsigned column = 0; column < _dimension; ++column) point[row] += chart._parentMap[row][column]*nodes[n][column]; } nodal[n] = EvaluateUnchecked(derivative.data(),_dimension,2,point.data()); }
       ExpandChartNodal(_geometry,nodal,chart._rootDerivatives[component]);
     }
     else for(std::vector<long double>& derivative : chart._rootDerivatives) derivative.clear();

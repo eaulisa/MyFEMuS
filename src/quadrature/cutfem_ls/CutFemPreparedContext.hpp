@@ -12,6 +12,7 @@ struct PreparedStatistics {
   unsigned long long rootAnalyses = 0;
   unsigned long long endpointSamples = 0;
   unsigned long long geometryPreparations = 0;
+  unsigned long long affineGeometryPreparations = 0;
 };
 
 struct PhysicalSurfaceMetric {

@@ -28,6 +28,8 @@ std::vector<std::vector<long double>> Hex27MomentRows(const CutFemWeight_LS<doub
 
 }
 
+void TestReducedHexCut(const std::vector<double>& recorded, const std::vector<std::vector<double>>& coordinates);
+
 void TestHex27Elements(const std::string& path) {
   const std::array<unsigned,30> elements = {{7325,7691,23611,62600,62639,62641,62648,62749,62928,62932,63591,63641,63797,63950,63955,63957,64113,64118,67379,67540,67750,67908,68935,69421,69428,69490,69491,69612,12972,74158}};
   const std::array<const char*,5> names = {{"volume","tangential","nx","ny","nz"}};
@@ -55,6 +57,7 @@ void TestHex27Elements(const std::string& path) {
       if(FELevelSetMoments::QuadratureWarningCount() != warnings) throw std::runtime_error("Two-weight quadrature accuracy warning on HEX27 element 74158.");
       if(twoWeightVolume != volume || twoWeightTangential != tangential) throw std::runtime_error("Two-weight and five-weight calls disagree on HEX27 element 74158.");
     }
+    TestReducedHexCut(psi,coordinates);
     if(normals.size() != 3) throw std::runtime_error("Missing normal weights for element "+std::to_string(element));
     const std::array<const std::vector<double>*,5> weights = {{&volume,&tangential,&normals[0],&normals[1],&normals[2]}};
     for(const std::vector<double>* w : weights) if(w->size() != rule.GetGaussQuadraturePointNumber()) throw std::runtime_error("Incomplete fitted weights for element "+std::to_string(element));

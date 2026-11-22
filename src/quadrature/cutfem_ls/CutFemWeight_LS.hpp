@@ -7,6 +7,9 @@
 #include "gram_smithLS.hpp"
 #include <Eigen/Dense>
 #include <map>
+#include <cfenv>
+#include <cfloat>
+#include <type_traits>
 #include "CutFemLevelSetData.hpp"
 #include "CutFemPreparedMoments.hpp"
 
@@ -184,7 +187,7 @@ class CutFemWeight_LS {
       if(&positive == tangential) throw std::invalid_argument("Volume and tangential weights require distinct output vectors.");
       for(const std::vector<TypeIO>& component : normals) if(&component == &positive || &component == tangential) throw std::invalid_argument("Volume, tangential and normal weights require distinct output vectors.");
       FELevelSetMoments::SharedSurfaceSlices shared;
-      if(_geomElemType == HEX && _integrationDirection == 0) for(int component = tangential == nullptr ? 0 : -1; component < 3; ++component) shared.surfaceBlocks |= 1U<<(component+2);
+      if((_geomElemType == HEX || data.GetNodalValues().size() < CutFemLevelSetData::NodalCount(_geomElemType,SECOND)) && _integrationDirection == 0) for(int component = tangential == nullptr ? 0 : -1; component < 3; ++component) shared.surfaceBlocks |= 1U<<(component+2);
       std::vector<TypeIO> resultPositive, resultTangential;
       std::vector<std::vector<TypeIO>> resultNormals(3);
       if(tangential != nullptr) GetPreparedWeightPair(data,resultPositive,resultTangential,absolute,relative,true,rules,&coordinates,true,-1,&shared);
@@ -294,15 +297,19 @@ class CutFemWeight_LS {
     }
 
     void GetNodalWeightPair(const std::vector<double>& nodalValues, std::vector<TypeIO>& positiveWeight, std::vector<TypeIO>& deltaWeight, double absoluteTolerance, double relativeTolerance, bool referenceSurface, const FELevelSetMoments::OuterQuadratureRules& rules, const std::vector<std::vector<double>>* geometryCoordinates = nullptr, bool inverseSurface = false, int normalComponent = -1, FELevelSetMoments::SharedSurfaceSlices* shared = nullptr) {
-      const char* geometryNames[6] = {"HEX27","TET15","WEDGE21","QUAD9","TRI7","LINE3"};
-      FELevelSetMoments::QuadratureWarningScope warningScope(std::string(geometryNames[static_cast<unsigned>(_geomElemType)])+" q="+std::to_string(_qM)+(inverseSurface ? " tangential surface" : (referenceSurface ? " surface" : " delta")));
+      const char* geometryNames[6] = {"HEX","TET","WEDGE","QUAD","TRI","LINE"};
+      FELevelSetMoments::QuadratureWarningScope warningScope(std::string(geometryNames[static_cast<unsigned>(_geomElemType)])+std::to_string(nodalValues.size())+" q="+std::to_string(_qM)+(inverseSurface ? " tangential surface" : (referenceSurface ? " surface" : " delta")));
       rules.Validate();
       if(&positiveWeight == &deltaWeight) throw std::invalid_argument("Heaviside and delta weights require distinct output vectors.");
       if(!(absoluteTolerance > 0.) || !(relativeTolerance >= 0.) || !std::isfinite(absoluteTolerance) || !std::isfinite(relativeTolerance)) throw std::invalid_argument("Invalid nodal integration tolerance.");
-      if(geometryCoordinates != nullptr) FELevelSetMoments::ValidateSurfaceGeometryCoordinates(*geometryCoordinates, _dim, _geomElemType == LINE ? 3U : (_geomElemType == TRI ? 7U : (_geomElemType == QUAD ? 9U : (_geomElemType == TET ? 15U : (_geomElemType == WEDGE ? 21U : 27U)))));
+      if(geometryCoordinates != nullptr) {
+        const unsigned count = geometryCoordinates->empty() ? 0U : geometryCoordinates->front().size();
+        CutFemLevelSetData::NodalFamily(_geomElemType,count);
+        FELevelSetMoments::ValidateSurfaceGeometryCoordinates(*geometryCoordinates,_dim,count);
+      }
       const bool sameGeometry = geometryCoordinates == nullptr ? _nodalGeometryCoordinates.empty() : _nodalGeometryCoordinates == *geometryCoordinates;
       FELevelSetMoments::SharedSurfaceSlices localPair;
-      if(shared == nullptr && inverseSurface && normalComponent == -1 && _geomElemType == HEX && _integrationDirection == 0) {
+      if(shared == nullptr && inverseSurface && normalComponent == -1 && _dim == 3 && (_geomElemType == HEX || nodalValues.size() < CutFemLevelSetData::NodalCount(_geomElemType,SECOND)) && _integrationDirection == 0) {
         localPair.surfaceBlocks = 2U;
         shared = &localPair;
       }
@@ -341,6 +348,14 @@ class CutFemWeight_LS {
       const long double measureScale = data.GetUnitToReferenceMeasureScale();
       const long double surfaceFactor = normalComponent >= 0 ? 1.0L : (geometryCoordinates != nullptr ? (inverseSurface ? measureScale : 1/measureScale) : (referenceSurface && tensor ? 0.5L : 1.0L));
       if(inverseSurface) absoluteTolerance /= measureScale*measureScale;
+      if((_geomElemType == TRI || _geomElemType == TET) && nodalValues.size() < CutFemLevelSetData::NodalCount(_geomElemType,SECOND) && _integrationDirection == 0 && _directionValidation != 2) {
+        std::vector<long double> positive, delta;
+        if(FELevelSetMoments::AffineSimplexMoments(data,_qM,geometryCoordinates,referenceSurface,inverseSurface,normalComponent,absoluteTolerance,relativeTolerance,_preparedWorkspace,positive,delta)) {
+          for(unsigned n = 0; n < _L; ++n) { if(computePositive) _fPair(n,0) = static_cast<TypeA>(positive[n]); _fPair(n,1) = static_cast<TypeA>(surfaceFactor*delta[n]); }
+          _haveIntegratedMoments = true;
+          return;
+        }
+      }
       if(_geomElemType == LINE) {
         std::vector<long double> values, errors;
         FELevelSetMoments::IntegrateLine(data,_qM,referenceSurface,inverseSurface,values,errors,computePositive);
@@ -362,32 +377,93 @@ class CutFemWeight_LS {
       _haveIntegratedMoments = true;
     }
 
+    static bool SplitCoefficient(const TypeA& value, std::array<double,2>& parts) {
+      parts[0] = static_cast<double>(value);
+      if(parts[0] == 0) { parts[1] = 0; return value == 0; }
+      if(!(std::abs(parts[0]) >= std::ldexp(1.0,-400) && std::abs(parts[0]) <= std::ldexp(1.0,400))) return false;
+      parts[1] = static_cast<double>(value-static_cast<TypeA>(parts[0]));
+      return true;
+    }
+
+    bool PrepareSplitFit(bool reusePositive, std::array<std::vector<std::array<double,2>>,2>& moments) {
+#if defined(__FAST_MATH__) || FLT_EVAL_METHOD != 0
+      return false;
+#endif
+      if(!std::is_same<TypeIO,double>::value || std::numeric_limits<TypeA>::radix != 2 || std::numeric_limits<TypeA>::digits < 106 || std::numeric_limits<TypeA>::max_exponent <= 1024 || std::numeric_limits<TypeA>::min_exponent >= -1024 || !std::numeric_limits<double>::is_iec559 || std::fegetround() != FE_TONEAREST) return false;
+      if(!_splitFitPrepared) {
+        _splitFit.resize(_momentToWeight.size());
+        for(unsigned n = 0; n < _splitFit.size(); ++n) if(!SplitCoefficient(_momentToWeight.data()[n],_splitFit[n])) { _splitFit.clear(); break; }
+        _splitFitPrepared = true;
+      }
+      if(_splitFit.empty()) return false;
+      for(unsigned component = reusePositive ? 1 : 0; component < 2; ++component) {
+        moments[component].resize(_L);
+        for(unsigned i = 0; i < _L; ++i) if(!SplitCoefficient(_fPair(i,component),moments[component][i])) return false;
+      }
+      return true;
+    }
+
+    static double SumResidual(double a, double b, double sum) {
+      const double z = sum-a;
+      return (a-(sum-z))+(b-z);
+    }
+
+    // Certify the rounded double only when the split-dot and original compensated algebra lie in the same rounding interval.
+    bool RoundedFit(const std::array<double,2>* row, const std::vector<std::array<double,2>>& moments, double errorFactor, TypeIO& weight) const {
+      double sum = 0, correction = 0, magnitude = 0;
+      for(unsigned i = 0; i < _L; ++i) {
+        const double a = row[i][0], b = moments[i][0];
+        const volatile double roundedProduct = a*b;
+        const double product = roundedProduct, next = sum+product;
+        const double remainder = std::fma(a,b,-product)+SumResidual(sum,product,next);
+        correction += remainder+(a*moments[i][1]+row[i][1]*b);
+        magnitude += std::abs(product);
+        sum = next;
+      }
+      if(magnitude == 0) { weight = 0; return true; }
+      const double rounded = sum+correction, residual = SumResidual(sum,correction,rounded);
+      if(rounded == 0 || !std::isfinite(rounded)) return false;
+      const double halfGap = 0.5*std::min(rounded-std::nextafter(rounded,-std::numeric_limits<double>::infinity()),std::nextafter(rounded,std::numeric_limits<double>::infinity())-rounded);
+      if(!(std::abs(residual)+magnitude*errorFactor < halfGap)) return false;
+      weight = static_cast<TypeIO>(rounded);
+      return true;
+    }
+
     void EvaluateMomentWeightPair(std::vector<TypeIO>& positiveWeight, std::vector<TypeIO>& deltaWeight, bool reusePositive = false, double absoluteTolerance = 0, double relativeTolerance = 0) {
       std::vector<TypeIO> positiveResult = reusePositive ? _nodalPositiveWeight : std::vector<TypeIO>(_gn);
       std::vector<TypeIO> deltaResult(_gn);
       const bool checkRounding = absoluteTolerance > 0 && absoluteTolerance+relativeTolerance < 8*static_cast<long double>(std::numeric_limits<TypeIO>::epsilon());
       long double positiveRounding = 0, deltaRounding = 0;
       const long double measureScale = _geomElemType == LINE || _geomElemType == QUAD || _geomElemType == HEX ? static_cast<long double>(1U<<_dim) : (_geomElemType == WEDGE ? 2 : 1);
+      std::array<std::vector<std::array<double,2>>,2> splitMoments;
+      const bool split = !checkRounding && PrepareSplitFit(reusePositive,splitMoments);
+      const double epsilon = std::numeric_limits<double>::epsilon(), steps = _L+1.0;
+      const double errorFactor = split ? 64*steps*steps*epsilon*epsilon+16*steps*static_cast<double>(std::numeric_limits<TypeA>::epsilon()) : 0;
       for(unsigned ig = 0; ig < _gn; ++ig) {
+        const bool haveDelta = split && RoundedFit(_splitFit.data()+ig*_L,splitMoments[1],errorFactor,deltaResult[ig]);
+        const bool havePositive = reusePositive || (split && RoundedFit(_splitFit.data()+ig*_L,splitMoments[0],errorFactor,positiveResult[ig]));
+        if(haveDelta && havePositive) continue;
         const TypeA* basisRow = _momentToWeight.data()+ig*_L;
         TypeA positive = 0.;
         TypeA delta = 0.;
         TypeA positiveCorrection = 0.;
         TypeA deltaCorrection = 0.;
         for(unsigned i = 0; i < _L; ++i) {
-          const TypeA deltaTerm = basisRow[i]*_fPair(i,1)-deltaCorrection;
-          const TypeA deltaNext = delta+deltaTerm;
-          deltaCorrection = (deltaNext-delta)-deltaTerm;
-          delta = deltaNext;
-          if(!reusePositive) {
+          if(!haveDelta) {
+            const TypeA deltaTerm = basisRow[i]*_fPair(i,1)-deltaCorrection;
+            const TypeA deltaNext = delta+deltaTerm;
+            deltaCorrection = (deltaNext-delta)-deltaTerm;
+            delta = deltaNext;
+          }
+          if(!havePositive) {
             const TypeA positiveTerm = basisRow[i]*_fPair(i,0)-positiveCorrection;
             const TypeA positiveNext = positive+positiveTerm;
             positiveCorrection = (positiveNext-positive)-positiveTerm;
             positive = positiveNext;
           }
         }
-        if(!reusePositive) positiveResult[ig] = static_cast<TypeIO>(positive);
-        deltaResult[ig] = static_cast<TypeIO>(delta);
+        if(!havePositive) positiveResult[ig] = static_cast<TypeIO>(positive);
+        if(!haveDelta) deltaResult[ig] = static_cast<TypeIO>(delta);
         if((!reusePositive && !Eigen::numext::isfinite(positiveResult[ig])) || !Eigen::numext::isfinite(deltaResult[ig])) throw std::overflow_error("A level-set quadrature correction exceeds the output range.");
         if(checkRounding) {
           const long double weight = std::abs(GetGaussWeightPointer()[ig])/measureScale;
@@ -419,6 +495,8 @@ class CutFemWeight_LS {
     unsigned _L;
     Eigen::Matrix<TypeA, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> _momentToWeight;
     Eigen::Matrix<TypeA, Eigen::Dynamic, 2> _fPair;
+    bool _splitFitPrepared = false;
+    std::vector<std::array<double,2>> _splitFit;
     FELevelSetMoments::OuterQuadratureRules _outerQuadratureRules;
     FELevelSetMoments::OuterQuadratureRules _cachedOuterQuadratureRules;
     unsigned _directionValidation = 1;
