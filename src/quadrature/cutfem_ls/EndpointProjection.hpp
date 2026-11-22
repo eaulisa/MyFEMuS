@@ -233,12 +233,13 @@ public:
     if(polynomial.size() > 1) {
       if(projectedRoots != nullptr) candidates.insert(candidates.end(),projectedRoots->begin(),projectedRoots->end());
       else {
-        const std::vector<long double> resultant = Hex27Resultant(polynomial,Derivative(polynomial));
-        repeated = PolynomialNorm(resultant) == 0;
-        AddRoots(resultant,outerLower,candidates);
+        // The quadratic leading coefficient is already among the candidates, so isolate the double roots from the discriminant directly.
+        const std::vector<long double> critical = polynomial.size() == 3 ? PolynomialSum(PolynomialProduct(polynomial[1],polynomial[1]),PolynomialProduct(polynomial[0],polynomial[2]),-4) : Hex27Resultant(polynomial,Derivative(polynomial));
+        repeated = PolynomialNorm(critical) == 0;
+        AddRoots(critical,outerLower,candidates);
       }
       if(repeated) {
-        const bool repeatedQuadraticTrace = regularGraphBoundary && polynomial.size() == 3 && PolynomialNorm(PolynomialSum(PolynomialProduct(polynomial[1],polynomial[1]),PolynomialProduct(polynomial[0],polynomial[2]),-4)) == 0;
+        const bool repeatedQuadraticTrace = regularGraphBoundary && polynomial.size() == 3 && (projectedRoots == nullptr || PolynomialNorm(PolynomialSum(PolynomialProduct(polynomial[1],polynomial[1]),PolynomialProduct(polynomial[0],polynomial[2]),-4)) == 0);
         if(!repeatedQuadraticTrace) throw std::runtime_error("Unsupported repeated projection factor; endpoint topology is not certified.");
       }
     }

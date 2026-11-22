@@ -2343,7 +2343,7 @@ void TestHexSaddleProjection() {
   const unsigned long long searches = FELevelSetMoments::SurfaceEndpointIntegration::Statistics().criticalSearches;
   const unsigned long long logPanels = FELevelSetMoments::OuterIntervalQuadrature::Statistics(3).logarithmicPanels;
   quadrature.GetTangentialSurfaceWeightsFromNodalGeometry(nodal,coordinates,positive,surface,1e-8,1e-8);
-  Check(FELevelSetMoments::SurfaceEndpointIntegration::Statistics().criticalSearches == searches+3,"each of the three outer axes is analyzed once");
+  Check(FELevelSetMoments::SurfaceEndpointIntegration::Statistics().criticalSearches == searches+1,"tangential weights analyze only the shared outer axis");
   Check(FELevelSetMoments::OuterIntervalQuadrature::Statistics(3).logarithmicPanels > logPanels,"interior saddles use logarithmic quadrature");
   Check(FELevelSetMoments::QuadratureWarningCount() == warnings,"saddle projection meets the requested tolerance");
   const std::vector<long double> h = FittedWeightMoments(quadrature,HEX,3,positive,5), d = FittedWeightMoments(quadrature,HEX,3,surface,5);
@@ -2365,7 +2365,7 @@ void TestHexSaddleProjection() {
   std::vector<std::vector<double>> rotated = {coordinates[2],coordinates[0],coordinates[1]};
   quadrature.GetNormalSurfaceWeightsFromNodalGeometry(nodal,rotated,positive,normals,1e-8,1e-8);
   for(unsigned axis = 0; axis < 3; ++axis) CheckNear(FittedWeightMoments(quadrature,HEX,3,normals[axis],5)[0]/8,expectedNormal[(axis+2)%3],1e-8L,"rotated signed normal mass");
-  Check(FELevelSetMoments::SurfaceEndpointIntegration::Statistics().criticalSearches == searches+3,"scalar and rotated signed measures reuse all critical points");
+  Check(FELevelSetMoments::SurfaceEndpointIntegration::Statistics().criticalSearches == searches+1,"signed normals and rotated geometry reuse the shared critical points");
   Check(FELevelSetMoments::SurfaceEndpointIntegration::Statistics().eventBuilds == plans,"rotating the physical map reuses reference event plans");
 
   currentCheck = "HEX27 shared outer axis on element 69612";

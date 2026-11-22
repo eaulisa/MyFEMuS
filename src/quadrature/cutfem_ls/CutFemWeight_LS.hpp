@@ -301,6 +301,11 @@ class CutFemWeight_LS {
       if(!(absoluteTolerance > 0.) || !(relativeTolerance >= 0.) || !std::isfinite(absoluteTolerance) || !std::isfinite(relativeTolerance)) throw std::invalid_argument("Invalid nodal integration tolerance.");
       if(geometryCoordinates != nullptr) FELevelSetMoments::ValidateSurfaceGeometryCoordinates(*geometryCoordinates, _dim, _geomElemType == LINE ? 3U : (_geomElemType == TRI ? 7U : (_geomElemType == QUAD ? 9U : (_geomElemType == TET ? 15U : (_geomElemType == WEDGE ? 21U : 27U)))));
       const bool sameGeometry = geometryCoordinates == nullptr ? _nodalGeometryCoordinates.empty() : _nodalGeometryCoordinates == *geometryCoordinates;
+      FELevelSetMoments::SharedSurfaceSlices localPair;
+      if(shared == nullptr && inverseSurface && normalComponent == -1 && _geomElemType == HEX && _integrationDirection == 0) {
+        localPair.surfaceBlocks = 2U;
+        shared = &localPair;
+      }
       const bool sameInput = _nodalWeightCacheValid && _cachedOuterQuadratureRules.SameAs(rules) && sameGeometry && nodalValues == _nodalValues && absoluteTolerance == _nodalAbsoluteTolerance && relativeTolerance == _nodalRelativeTolerance;
       if(shared != nullptr && shared->surfaceBlocks != 0 && sameInput) for(unsigned m = 2; m < _nodalDeltaWeightCache.size(); ++m) if(!_nodalDeltaWeightCache[m].empty()) shared->surfaceBlocks &= ~(1U<<(m-1));
       const unsigned mode = normalComponent >= 0 ? 3U+static_cast<unsigned>(normalComponent) : (inverseSurface ? 2U : (referenceSurface ? 1U : 0U));

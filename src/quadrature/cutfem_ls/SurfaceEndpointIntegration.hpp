@@ -5,6 +5,7 @@
 #include "PlanarEndpointIntegration.hpp"
 #include "Hex27LevelSetMoments.hpp"
 #include <array>
+#include <utility>
 #include "EndpointProjection.hpp"
 
 namespace FELevelSetMoments {
@@ -73,6 +74,8 @@ struct SurfaceEndpointData {
   unsigned maximumDepth = 24;
   unsigned maximumEvaluations = 200000;
   unsigned evaluations = 0;
+  unsigned activeOuter = 3;
+  unsigned evaluationLimit = 0;
   unsigned accepted = 0;
   unsigned graphAxis = 0;
   unsigned preferredInner = 3;
@@ -92,6 +95,8 @@ struct SurfaceEndpointData {
   long double absoluteD = 0.0L;
   long double relative = 0.0L;
   OuterQuadratureRules quadratureRules;
+
+  unsigned RemainingEvaluations() const { return evaluationLimit-std::min(evaluationLimit,evaluations); }
 };
 
 struct SurfaceOuterContext {
@@ -287,7 +292,7 @@ public:
     unsigned selected = 0;
     try {
       if(triangleSlice) ++Statistics().triCalls; else ++Statistics().quadCalls;
-      PlanarEndpointIntegration::Integrate(slice.coefficient,degree,triangleSlice,data.computeDelta,0.01L*allocation*data.absoluteH,0.01L*allocation*data.absoluteD,0.01L*data.relative,data.maximumDepth,std::max(3U,data.maximumEvaluations > data.evaluations ? data.maximumEvaluations-data.evaluations : 0U),moments,momentErrors,evaluations,accepted,selected,nullptr,&slice.parent,&required,requestedDirection,false,&slice.boundary,data.quadratureRules,data.inverseSurface,data.normalComponent,&slice.plane,data.normalComponent >= 0);
+      PlanarEndpointIntegration::Integrate(slice.coefficient,degree,triangleSlice,data.computeDelta,0.01L*allocation*data.absoluteH,0.01L*allocation*data.absoluteD,0.01L*data.relative,data.maximumDepth,std::max(3U,data.RemainingEvaluations()),moments,momentErrors,evaluations,accepted,selected,nullptr,&slice.parent,&required,requestedDirection,false,&slice.boundary,data.quadratureRules,data.inverseSurface,data.normalComponent,&slice.plane,data.normalComponent >= 0);
     }
     catch(...) { data.evaluations += evaluations; throw; }
     data.evaluations += evaluations;
@@ -309,13 +314,14 @@ public:
     for(unsigned n = 0; n < active.size(); ++n) if(active[n]) { values[n] *= point.jacobian; errors[n] *= point.jacobian; }
   }
 
-  static void Adaptive(SurfaceEndpointData& data, const SurfaceEndpointDomain& cell, unsigned outer, const OuterInterval& interval, long double budget, const std::vector<unsigned char>& requested, std::vector<long double>& total, std::vector<long double>& totalErrors) {
+  static void Adaptive(SurfaceEndpointData& data, const SurfaceEndpointDomain& cell, unsigned outer, const OuterInterval& interval, long double budget, const std::vector<unsigned char>& requested, std::vector<long double>& total, std::vector<long double>& totalErrors, OuterWorkForecast* forecast) {
     SurfaceOuterContext context;
     context.data = &data;
     context.cell = &cell;
     context.outer = outer;
     const long double left = interval.mapping == 0 ? interval.left : 0, right = interval.mapping == 0 ? interval.right : 1;
-    OuterIntervalQuadrature::Adaptive(context,OuterSample,interval,left,right,budget*data.absoluteH,budget*data.absoluteD,data.relative,0,data.maximumDepth,data.maximumEvaluations,data.evaluations,data.accepted,3,requested,total,totalErrors,data.quadratureRules);
+    OuterIntervalQuadrature::Adaptive(context,OuterSample,interval,left,right,budget*data.absoluteH,budget*data.absoluteD,data.relative,0,data.maximumDepth,data.evaluationLimit,data.evaluations,data.accepted,3,requested,total,totalErrors,data.quadratureRules,nullptr,0,0,0,forecast);
+    if(interval.mapping != 0) ++Statistics().endpointStrips;
   }
 
   static void IntegrateParent(SurfaceEndpointData& data, const SurfaceEndpointDomain& cell, std::vector<long double>& total, std::vector<long double>& totalErrors, unsigned costlyOuter = 3) {
@@ -348,7 +354,8 @@ public:
     for(unsigned axis = 0; axis < 3; ++axis) if(axis != inner) axes.push_back(axis);
     for(unsigned i = 0; i < axes.size(); ++i) for(unsigned j = i+1U; j < axes.size(); ++j) if((axes[j] == preferred) || (axes[i] != preferred && energy[axes[j]] < energy[axes[i]])) std::swap(axes[i],axes[j]);
     const bool saddleSearch = inner == 3;
-    unsigned unchecked = axes.size();
+    const unsigned directionCount = axes.size();
+    unsigned unchecked = directionCount;
     if(saddleSearch && data.preferredOuter == 3 && costlyOuter < 3) {
       const std::vector<unsigned>::iterator previous = std::find(axes.begin(),axes.end(),costlyOuter);
       std::rotate(previous,previous+1,axes.end());
@@ -365,12 +372,18 @@ public:
         if(candidate == preferred || costlyOuter < 3 || !data.prepared->DependsOn(candidate)) break;
         EndpointAxisProjection& projection = data.projection->CriticalPoints(*data.prepared,candidate,Statistics().criticalSearches);
         if(!(chooseShared && preferred == 3 ? projection.hasSaddle : HasWeightedSaddle(data,candidate,projection))) break;
-        std::rotate(axes.begin()+attempt,axes.begin()+attempt+1,axes.end());
+        std::rotate(axes.begin()+attempt,axes.begin()+attempt+1,axes.begin()+directionCount);
         --unchecked;
       }
       const unsigned outer = axes[attempt];
       if(data.preferredOuter < 3 && outer != data.preferredOuter) continue;
-      if(chooseShared && cell.shared->outer == 3) cell.shared->outer = outer;
+      if(data.activeOuter != outer) {
+        data.activeOuter = outer;
+        data.evaluationLimit = data.evaluations+std::min(data.maximumEvaluations,std::numeric_limits<unsigned>::max()-data.evaluations);
+      }
+      if(chooseShared) cell.shared->outer = outer;
+      const bool hasAlternative = data.preferredOuter == 3 && attempt+1U < axes.size();
+      const bool forecastEnabled = !data.retainUncertified && data.preferredOuter == 3 && attempt+1U < directionCount;
       std::vector<long double> values(total.size(),0);
       std::vector<long double> errors(total.size(),0);
       const unsigned long long previousWarnings = QuadratureWarningCount();
@@ -403,32 +416,42 @@ public:
         else {
           const std::vector<EndpointProjectionEvent>& events = data.projection->Events(*data.prepared,outer,inner < 3 ? inner : data.preferredInner,inner < 3,Statistics().criticalSearches,Statistics().eventBuilds);
           const long double budget = data.domainVolume/(events.size()-1U);
+          OuterWorkForecast forecast;
+          std::vector<std::pair<OuterInterval,long double>> intervals;
+          if(forecastEnabled) intervals.reserve(events.size());
           for(unsigned n = 1; n < events.size(); ++n) {
             const long double left = events[n-1U].point;
             const long double right = events[n].point;
             if(!(right > left)) continue;
             const std::vector<OuterInterval> plan = OuterIntervalQuadrature::Plan(left,right,events[n-1U].exponent,events[n].exponent,3,true,true,events[n-1U].logarithmic,events[n].logarithmic);
-            for(unsigned part = 0; part < plan.size(); ++part) {
-              Adaptive(data,cell,outer,plan[part],budget/plan.size(),active,values,errors);
-              if(plan[part].mapping != 0) ++Statistics().endpointStrips;
+            for(const OuterInterval& interval : plan) {
+              if(forecastEnabled) {
+                intervals.emplace_back(interval,budget/plan.size());
+                forecast.pendingSlices[OuterWorkForecast::RuleType(interval,interval.logarithmic)] += interval.logarithmic ? 20U : data.quadratureRules.Select(3,interval.mapping != 0);
+              }
+              else Adaptive(data,cell,outer,interval,budget/plan.size(),active,values,errors,nullptr);
             }
           }
+          for(const std::pair<OuterInterval,long double>& entry : intervals) Adaptive(data,cell,outer,entry.first,entry.second,active,values,errors,&forecast);
         }
         KeepBestQuadrature(values,errors,active,best,bestErrors);
         available = true;
-        if(QuadratureWarningCount() != previousWarnings && data.evaluations < data.maximumEvaluations && data.preferredOuter >= 3 && attempt+1U < axes.size()) continue;
+        if(QuadratureWarningCount() != previousWarnings && hasAlternative) continue;
         const bool certified = QuadratureWarningCount() == previousWarnings;
         for(unsigned n = 0; n < total.size(); ++n) if(active[n]) { total[n] += certified ? values[n] : best[n]; totalErrors[n] += certified ? errors[n] : bestErrors[n]; }
         return;
       }
-      catch(const QuadratureAccuracyRetry& error) { failure = std::runtime_error(error.what()); accuracyFailure = true; if(accuracyOuter >= 3) accuracyOuter = outer; if(data.evaluations >= data.maximumEvaluations) break; }
-      catch(const OuterQuadratureResolutionError& error) { failure = std::runtime_error(error.what()); accuracyFailure = true; if(accuracyOuter >= 3) accuracyOuter = outer; if(data.evaluations >= data.maximumEvaluations) break; }
-      catch(const std::runtime_error& error) { failure = std::runtime_error(error.what()); if(data.evaluations >= data.maximumEvaluations && !available) throw; }
+      // A prediction defers the axis once so it can finish if every alternative fails.
+      catch(const PredictedBudgetExhaustion&) { axes.push_back(outer); }
+      catch(const QuadratureAccuracyRetry& error) { failure = std::runtime_error(error.what()); accuracyFailure = true; if(accuracyOuter >= 3) accuracyOuter = outer; }
+      catch(const OuterQuadratureResolutionError& error) { failure = std::runtime_error(error.what()); accuracyFailure = true; if(accuracyOuter >= 3) accuracyOuter = outer; }
+      catch(const std::runtime_error& error) { failure = std::runtime_error(error.what()); if(!hasAlternative && data.RemainingEvaluations() == 0 && !available && !accuracyFailure) throw; }
     }
     if(accuracyFailure && !data.retainUncertified) {
       const unsigned previousOuter = data.preferredOuter;
       data.retainUncertified = true;
       data.preferredOuter = accuracyOuter;
+      if(chooseShared) cell.shared->outer = accuracyOuter;
       try { IntegrateParent(data,cell,total,totalErrors); }
       catch(...) { data.retainUncertified = false; data.preferredOuter = previousOuter; throw; }
       data.retainUncertified = false;
@@ -446,6 +469,7 @@ public:
   static void Integrate(SurfaceEndpointData& data, bool tetrahedron, std::vector<long double>& values, std::vector<long double>& errors, SharedSurfaceSlices* shared = nullptr) {
     QuadratureWarningScope warningScope("3D endpoint integration");
     data.quadratureRules.Validate();
+    data.activeOuter = 3;
     const unsigned count = (data.degree+1U)*(data.degree+2U)*(data.degree+3U)/6U;
     if(data.powers.size() != count) {
       data.powers.resize(count);
@@ -508,8 +532,8 @@ public:
         data.requested.clear();
         return;
       }
-      if(pass == 7 || !std::isfinite(worst) || data.evaluations >= data.maximumEvaluations) {
-        RetainUncertifiedQuadrature("3D moments",data.evaluations >= data.maximumEvaluations ? "evaluation budget exhausted before accumulated tolerance" : "accumulated error exceeds tolerance after selective retries",best,bestErrors,absoluteH,absoluteD,relative,data.requested,values,errors);
+      if(pass == 7 || !std::isfinite(worst) || data.RemainingEvaluations() == 0) {
+        RetainUncertifiedQuadrature("3D moments",data.RemainingEvaluations() == 0 ? "evaluation budget exhausted before accumulated tolerance" : "accumulated error exceeds tolerance after selective retries",best,bestErrors,absoluteH,absoluteD,relative,data.requested,values,errors);
         data.absoluteH = absoluteH;
         data.absoluteD = absoluteD;
         data.relative = relative;
@@ -517,7 +541,7 @@ public:
         return;
       }
       // When a signed projection costs more than the remaining budget, retry the unresolved moments on a different axis.
-      if(pass == 0 && data.normalComponent >= 0 && data.graphAxis == 3 && data.preferredOuter == 3 && data.outerCounts[0]+data.outerCounts[1]+data.outerCounts[2] == 1 && data.evaluations > data.maximumEvaluations-data.evaluations) {
+      if(pass == 0 && data.normalComponent >= 0 && data.graphAxis == 3 && data.preferredOuter == 3 && data.outerCounts[0]+data.outerCounts[1]+data.outerCounts[2] == 1 && data.RemainingEvaluations() < data.maximumEvaluations-data.RemainingEvaluations()) {
         for(unsigned axis = 0; axis < 3; ++axis) if(data.outerCounts[axis] != 0) costlyOuter = axis;
       }
       else budgetFactor /= std::max(2.0L,2.0L*worst);
@@ -528,8 +552,7 @@ public:
     QuadratureWarningScope warningScope("Independent 3D validation");
     SurfaceEndpointData independent = data;
     independent.evaluations = independent.accepted = 0;
-    unsigned outer = 0;
-    for(unsigned axis = 1; axis < 3; ++axis) if(data.outerCounts[axis] > data.outerCounts[outer]) outer = axis;
+    const unsigned outer = data.activeOuter < 3 ? data.activeOuter : 0U;
     independent.preferredOuter = (outer+1U)%3U;
     if(independent.preferredOuter == data.graphAxis) independent.preferredOuter = (outer+2U)%3U;
     std::vector<long double> second;

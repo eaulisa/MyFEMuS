@@ -12,6 +12,10 @@ public:
   explicit OuterQuadratureResolutionError(const std::string& message) : std::runtime_error(message) {}
 };
 
+struct PredictedBudgetExhaustion : public QuadratureAccuracyRetry {
+  PredictedBudgetExhaustion() : QuadratureAccuracyRetry("3D projection: remaining slices are predicted to exceed the evaluation budget") {}
+};
+
 struct OuterIntervalStatistics {
   unsigned long long regularPanels = 0;
   unsigned long long transformedPanels = 0;
@@ -23,6 +27,7 @@ struct OuterIntervalStatistics {
   unsigned long long coordinateCollapses = 0;
   unsigned long long resolutionLimits = 0;
   unsigned long long childResolutionFailures = 0;
+  unsigned long long predictedBudgetRetries = 0;
   unsigned long long regularIntervals = 0;
   unsigned long long oneSingularIntervals = 0;
   unsigned long long twoSingularIntervals = 0;
@@ -46,6 +51,20 @@ struct OuterInterval {
   unsigned exponent = 1;
   bool exactEndpoint = true;
   bool logarithmic = false;
+};
+
+struct OuterWorkForecast {
+  std::array<unsigned,3> pendingSlices = {};
+  std::array<unsigned,3> sampledSlices = {};
+  std::array<unsigned long long,3> sampledWork = {};
+
+  static unsigned RuleType(const OuterInterval& interval, bool logarithmic) { return logarithmic ? 2U : static_cast<unsigned>(interval.mapping != 0); }
+
+  double PendingWork() const {
+    double work = 0;
+    for(unsigned i = 0; i < pendingSlices.size(); ++i) work += pendingSlices[i]*(sampledSlices[i] ? static_cast<double>(sampledWork[i])/sampledSlices[i] : 1.0);
+    return work;
+  }
 };
 
 struct OuterIntervalPoint {
@@ -226,7 +245,7 @@ public:
     return QuadratureWarningCount() == previousWarnings;
   }
 
-  template<class Context> static void Adaptive(Context& context, void (*sample)(Context&, const OuterIntervalPoint&, const std::vector<unsigned char>&, std::vector<long double>&, std::vector<long double>&, long double, long double, long double), const OuterInterval& interval, long double left, long double right, long double absoluteH, long double absoluteD, long double relative, unsigned depth, unsigned maximumDepth, unsigned maximumEvaluations, unsigned& evaluations, unsigned& accepted, unsigned dimension, const std::vector<unsigned char>& requested, std::vector<long double>& total, std::vector<long double>& totalErrors, const OuterQuadratureRules& rules = OuterQuadratureRules(), SharedSurfacePanel* shared = nullptr, unsigned degree = 0, unsigned block = 0, unsigned surfaceBlocks = 0) {
+  template<class Context> static void Adaptive(Context& context, void (*sample)(Context&, const OuterIntervalPoint&, const std::vector<unsigned char>&, std::vector<long double>&, std::vector<long double>&, long double, long double, long double), const OuterInterval& interval, long double left, long double right, long double absoluteH, long double absoluteD, long double relative, unsigned depth, unsigned maximumDepth, unsigned maximumEvaluations, unsigned& evaluations, unsigned& accepted, unsigned dimension, const std::vector<unsigned char>& requested, std::vector<long double>& total, std::vector<long double>& totalErrors, const OuterQuadratureRules& rules = OuterQuadratureRules(), SharedSurfacePanel* shared = nullptr, unsigned degree = 0, unsigned block = 0, unsigned surfaceBlocks = 0, OuterWorkForecast* forecast = nullptr, double pendingSiblingWork = 0) {
     QuadratureWarningScope warningScope(dimension == 2 ? "2D outer quadrature" : "3D outer quadrature");
     std::vector<unsigned char> active = requested;
     std::vector<long double> values, errors;
@@ -238,6 +257,10 @@ public:
     const bool cached = shared != nullptr && shared->Covers(count,required);
     const bool budgetLimited = !cached && (evaluations >= maximumEvaluations || maximumEvaluations-evaluations < (logarithmic ? 20U : selected.kronrod));
     const GaussKronrodRule& primary = budgetLimited ? GaussKronrodRules::Get(3) : selected;
+    const unsigned panelStart = evaluations;
+    const unsigned panelSlices = logarithmic && !budgetLimited ? 20U : primary.kronrod;
+    const unsigned ruleType = OuterWorkForecast::RuleType(interval,logarithmic);
+    if(forecast != nullptr && depth == 0) forecast->pendingSlices[ruleType] -= logarithmic ? 20U : selected.kronrod;
     bool reduce = interval.mapping != 0 && !Resolved(primary,interval,left,right);
     if(!reduce) {
       if(logarithmic && !budgetLimited) { ++Statistics(dimension).transformedPanels; ++Statistics(dimension).logarithmicPanels; }
@@ -246,7 +269,7 @@ public:
       try {
         bool childAccuracy = true;
         if(cached) { shared->Read(degree,block,active,values,errors); ++Statistics(dimension).reusedPanels; }
-        else if(shared != nullptr && !budgetLimited && shared->moments <= count && (surfaceBlocks & (surfaceBlocks-1U)) != 0) {
+        else if(shared != nullptr && !budgetLimited && shared->moments <= count && surfaceBlocks != 0) {
           const unsigned blocks = surfaceBlocks | (required & 1U);
           std::vector<unsigned char> batch(5*count,0);
           for(unsigned b = 0; b < 5; ++b) if(blocks & (1U<<b)) std::fill_n(batch.begin()+b*count,count,1);
@@ -258,6 +281,10 @@ public:
           if(childAccuracy) shared->blocks = blocks;
         }
         else childAccuracy = Panel(primary,context,sample,interval,left,right,active,absoluteH,absoluteD,relative,maximumEvaluations,evaluations,dimension,false,logarithmic && !budgetLimited,values,errors);
+        if(forecast != nullptr && childAccuracy && !budgetLimited) {
+          forecast->sampledWork[ruleType] += evaluations-panelStart;
+          forecast->sampledSlices[ruleType] += panelSlices;
+        }
         if(childAccuracy && !Accept(values,errors,absoluteH,absoluteD,relative,active,total,totalErrors,dimension)) { ++accepted; return; }
         haveEstimate = true;
         if(!childAccuracy) { ++Statistics(dimension).childResolutionFailures; reduce = true; }
@@ -303,15 +330,24 @@ public:
       ++accepted;
       return;
     }
+    double rightWork = 0;
+    if(forecast != nullptr) {
+      const unsigned panelWork = evaluations-panelStart;
+      rightWork = static_cast<double>(panelWork)*selected.kronrod/panelSlices;
+      if(panelWork+rightWork+pendingSiblingWork+forecast->PendingWork() > maximumEvaluations-evaluations) {
+        ++Statistics(dimension).predictedBudgetRetries;
+        throw PredictedBudgetExhaustion();
+      }
+    }
     ++Statistics(dimension).subdivisions;
     const std::vector<long double> savedTotal = total;
     const std::vector<long double> savedErrors = totalErrors;
     const unsigned savedAccepted = accepted;
     try {
-      if(shared != nullptr && shared->children.empty() && (surfaceBlocks & (surfaceBlocks-1U)) != 0) shared->children.resize(2);
+      if(shared != nullptr && shared->children.empty() && surfaceBlocks != 0) shared->children.resize(2);
       SharedSurfacePanel* children = shared != nullptr && !shared->children.empty() ? shared->children.data() : nullptr;
-      Adaptive(context,sample,interval,left,middle,0.5L*absoluteH,0.5L*absoluteD,relative,depth+1U,maximumDepth,maximumEvaluations,evaluations,accepted,dimension,active,total,totalErrors,rules,children,degree,block,surfaceBlocks);
-      Adaptive(context,sample,interval,middle,right,0.5L*absoluteH,0.5L*absoluteD,relative,depth+1U,maximumDepth,maximumEvaluations,evaluations,accepted,dimension,active,total,totalErrors,rules,children == nullptr ? nullptr : children+1,degree,block,surfaceBlocks);
+      Adaptive(context,sample,interval,left,middle,0.5L*absoluteH,0.5L*absoluteD,relative,depth+1U,maximumDepth,maximumEvaluations,evaluations,accepted,dimension,active,total,totalErrors,rules,children,degree,block,surfaceBlocks,forecast,pendingSiblingWork+rightWork);
+      Adaptive(context,sample,interval,middle,right,0.5L*absoluteH,0.5L*absoluteD,relative,depth+1U,maximumDepth,maximumEvaluations,evaluations,accepted,dimension,active,total,totalErrors,rules,children == nullptr ? nullptr : children+1,degree,block,surfaceBlocks,forecast,pendingSiblingWork);
     }
     catch(const OuterQuadratureResolutionError&) {
       for(unsigned n = 0; n < active.size(); ++n) if(active[n]) { total[n] = savedTotal[n]; totalErrors[n] = savedErrors[n]; }
