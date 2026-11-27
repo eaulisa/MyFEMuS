@@ -8,10 +8,9 @@
 namespace FELevelSetMoments {
 
 struct HexFallbackWork {
-  std::array<unsigned,2> axes = {{3,3}};
-  std::array<unsigned,2> evaluations = {};
-  std::array<double,2> projectedWork = {};
-  double retryEstimate = 0;
+  unsigned axis = 3;
+  unsigned evaluations = 0;
+  double projectedWork = 0;
   bool usedFixedRule = false;
   unsigned fixedFibers = 0;
   unsigned volumePoints = 0;
@@ -29,24 +28,21 @@ public:
   static void Charge() {
     HexAdaptiveBudget* budget = Active();
     if(budget == nullptr) return;
-    unsigned& used = budget->work.evaluations[budget->attempt];
+    unsigned& used = budget->work.evaluations;
     if(used == budget->limit) throw HexAdaptiveLimitReached();
     ++used;
   }
 
   static HexAdaptiveBudget*& Active() { static thread_local HexAdaptiveBudget* budget = nullptr; return budget; }
-  unsigned Used() const { return work.evaluations[attempt]; }
-  unsigned& Axis() { return work.axes[attempt]; }
+  unsigned Used() const { return work.evaluations; }
+  unsigned& Axis() { return work.axis; }
   void CheckRemaining(double remaining) {
     const double estimate = Used()+remaining;
-    if(estimate > limit) { work.projectedWork[attempt] = estimate; throw HexAdaptiveLimitReached(); }
+    if(estimate > limit) { work.projectedWork = estimate; throw HexAdaptiveLimitReached(); }
   }
+private:
   HexFallbackWork& work;
   const unsigned limit;
-  unsigned attempt = 0, firstPlanSlices = 0;
-  std::array<unsigned,3> firstPlan = {}, firstSamples = {};
-  std::array<double,3> firstWork = {}, firstSquaredWork = {};
-private:
   HexAdaptiveBudget* previous;
 };
 
@@ -103,18 +99,11 @@ struct OuterWorkForecast {
   HexAdaptiveBudget* hex = nullptr;
   unsigned observedSlices = 0;
   unsigned long long observedWork = 0;
-  bool firstPlan = false;
-  unsigned panelType = 0;
 
   unsigned PendingSlices() const { return pendingSlices[0]+pendingSlices[1]+pendingSlices[2]; }
   void ObserveSlice(unsigned cost, unsigned remainingPanelSlices, double pendingSiblingWork) {
     observedWork += cost;
     ++observedSlices;
-    if(firstPlan) {
-      ++hex->firstSamples[panelType];
-      hex->firstWork[panelType] += cost;
-      hex->firstSquaredWork[panelType] += static_cast<double>(cost)*cost;
-    }
     if(observedSlices < 8) return;
     const double rate = static_cast<double>(observedWork)/observedSlices;
     hex->CheckRemaining((remainingPanelSlices+PendingSlices())*rate+pendingSiblingWork);
@@ -330,7 +319,7 @@ public:
     const unsigned panelStart = evaluations;
     const unsigned panelSlices = logarithmic && !budgetLimited ? 20U : primary.kronrod;
     const unsigned ruleType = OuterWorkForecast::RuleType(interval,logarithmic);
-    if(forecast != nullptr && depth == 0) { forecast->panelType = ruleType; forecast->pendingSlices[ruleType] -= logarithmic ? 20U : selected.kronrod; }
+    if(forecast != nullptr && depth == 0) forecast->pendingSlices[ruleType] -= logarithmic ? 20U : selected.kronrod;
     bool reduce = interval.mapping != 0 && !Resolved(primary,interval,left,right);
     if(!reduce) {
       if(logarithmic && !budgetLimited) { ++Statistics(dimension).transformedPanels; ++Statistics(dimension).logarithmicPanels; }

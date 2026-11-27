@@ -293,14 +293,11 @@ void TestFixedHexPolicy(unsigned nodes) {
   const FEOrder family = CutFemLevelSetData::NodalFamily(HEX,nodes);
   const std::unique_ptr<femus::basis> basis = MakeBasis(HEX,family);
   CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad> rule(HEX,3,"legendre");
-  bool invalid = false;
-  try { rule.SetHexFallback(true,50000,1.01); } catch(const std::invalid_argument&) { invalid = true; }
-  Check(invalid,"invalid HEX retry fraction is rejected");
-  rule.SetHexFallback(true,0,0);
+  rule.SetHexFallback(true,0);
   for(unsigned axis = 0; axis < 3; ++axis) {
     CheckAxisCut(HEX,family,*basis,rule,axis,family != FIRST && axis == 2 ? 2 : axis%2);
     const FELevelSetMoments::HexFallbackWork& work = rule.GetLastHexFallbackWork();
-    Check(work.usedFixedRule && work.fixedFibers == 49152 && work.evaluations[0] == 0 && work.axes[1] == 3,"zero adaptive budget takes the fixed HEX rule");
+    Check(work.usedFixedRule && work.fixedFibers == 49152 && work.evaluations == 0,"zero adaptive budget takes the fixed HEX rule");
   }
   const std::vector<double> cut = Cut(HEX,family,*basis,0);
   const std::vector<std::vector<double>> geometry = Coordinates(HEX,family,*basis,true);
@@ -314,7 +311,7 @@ void TestFixedHexPolicy(unsigned nodes) {
   Check(volume == otherVolume && tangent == otherTangent && rule.GetLastHexFallbackWork().usedFixedRule && rule.GetLastHexFallbackWork().fixedFibers == 0,"fixed tangential weights reuse the matching completed request");
   rule.SetHexFallback(true,7);
   rule.GetTangentialSurfaceWeightsFromLevelSetData(field,geometry,otherVolume,otherTangent,1e-8,1e-8);
-  Check(otherVolume == volume && otherTangent == tangent && rule.GetLastHexFallbackWork().evaluations[0] == 7 && rule.GetLastHexFallbackWork().axes[1] == 3,"changed budget invalidates the cache and requires evidence for a retry");
+  Check(otherVolume == volume && otherTangent == tangent && rule.GetLastHexFallbackWork().evaluations == 7 && rule.GetLastHexFallbackWork().usedFixedRule,"changed budget invalidates the cache and falls back at the evaluation limit");
   rule.GetNormalSurfaceWeightsFromLevelSetData(field,geometry,otherVolume,otherNormals,1e-8,1e-8);
   Check(otherVolume == volume && otherNormals == normals && rule.GetLastHexFallbackWork().fixedFibers == 49152 && rule.GetLastHexFallbackWork().volumePoints == 0,"adding normals to fixed tangential weights reuses all volume moments");
   rule.SetHexFallback(false);

@@ -330,58 +330,6 @@ public:
     return interval.logarithmic ? 20U : data.quadratureRules.Select(3,interval.mapping != 0);
   }
 
-  // Price the other projections from their actual endpoint panels and the work observed on the first axis.
-  static bool SelectHexRetry(SurfaceEndpointData& data, HexAdaptiveBudget& budget, double retryBudgetFraction) {
-    const unsigned samples = budget.firstSamples[0]+budget.firstSamples[1]+budget.firstSamples[2];
-    if(budget.attempt != 0 || samples < 8 || budget.firstPlanSlices == 0 || budget.Axis() >= 3) return false;
-    const double pooledMean = (budget.firstWork[0]+budget.firstWork[1]+budget.firstWork[2])/samples;
-    const double pooledSquare = (budget.firstSquaredWork[0]+budget.firstSquaredWork[1]+budget.firstSquaredWork[2])/samples;
-    std::array<double,3> rate;
-    double firstBaseline = 0;
-    for(unsigned type = 0; type < rate.size(); ++type) {
-      const unsigned count = budget.firstSamples[type];
-      const double mean = count >= 8 ? budget.firstWork[type]/count : pooledMean;
-      const double square = count >= 8 ? budget.firstSquaredWork[type]/count : pooledSquare;
-      rate[type] = mean+std::sqrt(std::max(0.0,square-mean*mean));
-      firstBaseline += budget.firstPlan[type]*rate[type];
-    }
-    const double firstEstimate = std::max(static_cast<double>(budget.Used()),budget.work.projectedWork[0]);
-    const double refinement = std::max(1.0,firstEstimate/firstBaseline);
-    unsigned best = 3;
-    double least = std::numeric_limits<double>::infinity();
-    for(unsigned axis = 0; axis < 3; ++axis) {
-      if(axis == budget.Axis()) continue;
-      bool weak;
-      long double energy[3];
-      const unsigned inner = Direction(data,axis,weak,energy);
-      double estimate = rate[0];
-      if(!Independent(data,axis)) {
-        const std::vector<EndpointProjectionEvent>* events;
-        try { events = &data.projection->Events(*data.prepared,axis,inner < 3 ? inner : data.preferredInner,inner < 3,Statistics().criticalSearches,Statistics().eventBuilds); }
-        catch(const std::runtime_error&) { continue; }
-        estimate = 0;
-        for(unsigned n = 1; n < events->size(); ++n) {
-          const EndpointProjectionEvent& a = (*events)[n-1], &b = (*events)[n];
-          if(!(b.point > a.point)) continue;
-          for(const OuterInterval& interval : OuterIntervalQuadrature::Plan(a.point,b.point,a.exponent,b.exponent,3,true,true,a.logarithmic,b.logarithmic)) {
-            const double panel = PanelSlices(data,interval)*rate[OuterWorkForecast::RuleType(interval,interval.logarithmic)];
-            estimate += panel;
-            // Reserve one bisection for a transformed panel without a certified transverse graph.
-            if(inner == 3 && interval.mapping != 0) estimate += panel+data.quadratureRules.Select(3,true)*rate[1];
-          }
-        }
-      }
-      estimate *= refinement;
-      if(estimate > 0 && estimate < least) { best = axis; least = estimate; }
-    }
-    if(best == 3) return false;
-    budget.work.retryEstimate = least;
-    if(least > retryBudgetFraction*budget.limit) return false;
-    budget.attempt = 1;
-    budget.Axis() = best;
-    return true;
-  }
-
   static void IntegrateParent(SurfaceEndpointData& data, const SurfaceEndpointDomain& cell, std::vector<long double>& total, std::vector<long double>& totalErrors, unsigned costlyOuter = 3) {
     const std::vector<unsigned char> active = data.requested;
     const int phase = Phase(data,cell);
@@ -479,6 +427,7 @@ public:
           const std::vector<EndpointProjectionEvent>& events = data.projection->Events(*data.prepared,outer,inner < 3 ? inner : data.preferredInner,inner < 3,Statistics().criticalSearches,Statistics().eventBuilds);
           const long double budget = data.domainVolume/(events.size()-1U);
           OuterWorkForecast forecast;
+          forecast.hex = bounded;
           std::vector<std::pair<OuterInterval,long double>> intervals;
           if(forecastEnabled) intervals.reserve(events.size());
           for(unsigned n = 1; n < events.size(); ++n) {
@@ -493,11 +442,6 @@ public:
               }
               else Adaptive(data,cell,outer,interval,budget/plan.size(),active,values,errors,nullptr);
             }
-          }
-          if(bounded != nullptr) {
-            forecast.hex = bounded;
-            forecast.firstPlan = bounded->firstPlanSlices == 0;
-            if(forecast.firstPlan) { bounded->firstPlanSlices = forecast.PendingSlices(); bounded->firstPlan = forecast.pendingSlices; }
           }
           for(const std::pair<OuterInterval,long double>& entry : intervals) Adaptive(data,cell,outer,entry.first,entry.second,active,values,errors,&forecast);
         }

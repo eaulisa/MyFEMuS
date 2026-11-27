@@ -39,12 +39,10 @@ class CutFemWeight_LS {
       BuildMomentToWeight();
     }
 
-    void SetHexFallback(bool enabled, unsigned maxAdaptiveEvaluations = 50000, double retryBudgetFraction = 2.0/3.0) {
-      if(!(retryBudgetFraction >= 0 && retryBudgetFraction <= 1)) throw std::invalid_argument("HEX retry budget fraction must be between zero and one.");
-      if(_hexFallbackEnabled == enabled && _hexAdaptiveLimit == maxAdaptiveEvaluations && _hexRetryBudgetFraction == retryBudgetFraction) return;
+    void SetHexFallback(bool enabled, unsigned maxAdaptiveEvaluations = 50000) {
+      if(_hexFallbackEnabled == enabled && _hexAdaptiveLimit == maxAdaptiveEvaluations) return;
       _hexFallbackEnabled = enabled;
       _hexAdaptiveLimit = maxAdaptiveEvaluations;
-      _hexRetryBudgetFraction = retryBudgetFraction;
       _lastHexFallbackWork = {};
       ClearCache();
     }
@@ -238,17 +236,15 @@ class CutFemWeight_LS {
       if(!sameFixed) {
         if(_cachedFixedHex) ClearCache();
         FELevelSetMoments::HexAdaptiveBudget budget(_lastHexFallbackWork,_hexAdaptiveLimit);
-        do {
-          try {
-            FELevelSetMoments::QuadratureAccuracyRetryScope scope(true);
-            GetAdaptiveSurfaceComponents(data,coordinates,positive,tangential,normals,absolute,relative,rules);
-            return;
-          }
-          catch(const FELevelSetMoments::HexAdaptiveLimitReached&) {}
-          catch(const FELevelSetMoments::QuadratureAccuracyRetry&) {}
-          ClearCache();
-          _haveIntegratedMoments = false;
-        } while(_integrationDirection == 0 && _directionValidation != 2 && _hexRetryBudgetFraction > 0 && FELevelSetMoments::SurfaceEndpointIntegration::SelectHexRetry(_preparedWorkspace.surface,budget,_hexRetryBudgetFraction));
+        try {
+          FELevelSetMoments::QuadratureAccuracyRetryScope scope(true);
+          GetAdaptiveSurfaceComponents(data,coordinates,positive,tangential,normals,absolute,relative,rules);
+          return;
+        }
+        catch(const FELevelSetMoments::HexAdaptiveLimitReached&) {}
+        catch(const FELevelSetMoments::QuadratureAccuracyRetry&) {}
+        ClearCache();
+        _haveIntegratedMoments = false;
       }
       const bool needTangential = tangential != nullptr && (!sameFixed || _nodalDeltaWeightCache[2].empty());
       const bool needNormals = normals != nullptr && (!sameFixed || _nodalDeltaWeightCache[3].empty());
@@ -569,7 +565,6 @@ class CutFemWeight_LS {
     unsigned _maximumCertificationDepth = 1;
     bool _hexFallbackEnabled = false, _cachedFixedHex = false;
     unsigned _hexAdaptiveLimit = 50000;
-    double _hexRetryBudgetFraction = 2.0/3.0;
     FELevelSetMoments::HexFallbackWork _lastHexFallbackWork;
     std::vector<long double> _hexFallbackPowers;
 
