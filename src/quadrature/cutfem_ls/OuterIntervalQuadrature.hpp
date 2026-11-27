@@ -7,6 +7,49 @@
 
 namespace FELevelSetMoments {
 
+struct HexFallbackWork {
+  std::array<unsigned,2> axes = {{3,3}};
+  std::array<unsigned,2> evaluations = {};
+  std::array<double,2> projectedWork = {};
+  double retryEstimate = 0;
+  bool usedFixedRule = false;
+  unsigned fixedFibers = 0;
+  unsigned volumePoints = 0;
+};
+
+struct HexAdaptiveLimitReached {};
+
+class HexAdaptiveBudget {
+public:
+  HexAdaptiveBudget(HexFallbackWork& result, unsigned maximum) : work(result), limit(maximum), previous(Active()) { Active() = this; }
+  ~HexAdaptiveBudget() { Active() = previous; }
+  HexAdaptiveBudget(const HexAdaptiveBudget&) = delete;
+  HexAdaptiveBudget& operator=(const HexAdaptiveBudget&) = delete;
+
+  static void Charge() {
+    HexAdaptiveBudget* budget = Active();
+    if(budget == nullptr) return;
+    unsigned& used = budget->work.evaluations[budget->attempt];
+    if(used == budget->limit) throw HexAdaptiveLimitReached();
+    ++used;
+  }
+
+  static HexAdaptiveBudget*& Active() { static thread_local HexAdaptiveBudget* budget = nullptr; return budget; }
+  unsigned Used() const { return work.evaluations[attempt]; }
+  unsigned& Axis() { return work.axes[attempt]; }
+  void CheckRemaining(double remaining) {
+    const double estimate = Used()+remaining;
+    if(estimate > limit) { work.projectedWork[attempt] = estimate; throw HexAdaptiveLimitReached(); }
+  }
+  HexFallbackWork& work;
+  const unsigned limit;
+  unsigned attempt = 0, firstPlanSlices = 0;
+  std::array<unsigned,3> firstPlan = {}, firstSamples = {};
+  std::array<double,3> firstWork = {}, firstSquaredWork = {};
+private:
+  HexAdaptiveBudget* previous;
+};
+
 class OuterQuadratureResolutionError : public std::runtime_error {
 public:
   explicit OuterQuadratureResolutionError(const std::string& message) : std::runtime_error(message) {}
@@ -57,6 +100,25 @@ struct OuterWorkForecast {
   std::array<unsigned,3> pendingSlices = {};
   std::array<unsigned,3> sampledSlices = {};
   std::array<unsigned long long,3> sampledWork = {};
+  HexAdaptiveBudget* hex = nullptr;
+  unsigned observedSlices = 0;
+  unsigned long long observedWork = 0;
+  bool firstPlan = false;
+  unsigned panelType = 0;
+
+  unsigned PendingSlices() const { return pendingSlices[0]+pendingSlices[1]+pendingSlices[2]; }
+  void ObserveSlice(unsigned cost, unsigned remainingPanelSlices, double pendingSiblingWork) {
+    observedWork += cost;
+    ++observedSlices;
+    if(firstPlan) {
+      ++hex->firstSamples[panelType];
+      hex->firstWork[panelType] += cost;
+      hex->firstSquaredWork[panelType] += static_cast<double>(cost)*cost;
+    }
+    if(observedSlices < 8) return;
+    const double rate = static_cast<double>(observedWork)/observedSlices;
+    hex->CheckRemaining((remainingPanelSlices+PendingSlices())*rate+pendingSiblingWork);
+  }
 
   static unsigned RuleType(const OuterInterval& interval, bool logarithmic) { return logarithmic ? 2U : static_cast<unsigned>(interval.mapping != 0); }
 
@@ -181,7 +243,7 @@ public:
     else { node = nodes8[q-12]; high = 0; low = weights8[q-12]; }
   }
 
-  template<class Context> static bool Panel(const GaussKronrodRule& rule, Context& context, void (*sample)(Context&, const OuterIntervalPoint&, const std::vector<unsigned char>&, std::vector<long double>&, std::vector<long double>&, long double, long double, long double), const OuterInterval& interval, long double left, long double right, const std::vector<unsigned char>& active, long double absoluteH, long double absoluteD, long double relative, unsigned maximumEvaluations, unsigned& evaluations, unsigned dimension, bool precisionCheck, bool logarithmic, std::vector<long double>& values, std::vector<long double>& errors) {
+  template<class Context> static bool Panel(const GaussKronrodRule& rule, Context& context, void (*sample)(Context&, const OuterIntervalPoint&, const std::vector<unsigned char>&, std::vector<long double>&, std::vector<long double>&, long double, long double, long double), const OuterInterval& interval, long double left, long double right, const std::vector<unsigned char>& active, long double absoluteH, long double absoluteD, long double relative, unsigned maximumEvaluations, unsigned& evaluations, unsigned dimension, bool precisionCheck, bool logarithmic, std::vector<long double>& values, std::vector<long double>& errors, OuterWorkForecast* forecast = nullptr, double pendingSiblingWork = 0) {
     const unsigned long long previousWarnings = QuadratureWarningCount();
     const long double middle = left+0.5L*(right-left);
     const long double half = 0.5L*(right-left);
@@ -201,6 +263,7 @@ public:
       spans.push_back({first,n});
     }
     const unsigned size = logarithmic ? 20 : rule.size;
+    unsigned remainingSlices = logarithmic ? 20U : rule.kronrod;
     for(unsigned q = 0; q < size; ++q) for(unsigned side = 0; side < (logarithmic || q == 0 ? 1U : 2U); ++side) {
       long double parameter, weight, gaussWeight;
       if(logarithmic) { LogarithmicNode(q,parameter,weight,gaussWeight); parameter *= right; weight *= right; gaussWeight *= right; }
@@ -214,7 +277,9 @@ public:
       value.clear();
       error.clear();
       ++Statistics(dimension).samples;
+      const unsigned paid = forecast == nullptr ? 0 : forecast->hex->Used();
       sample(context,point,active,value,error,sampleAbsoluteH,sampleAbsoluteD,relative);
+      if(forecast != nullptr) forecast->ObserveSlice(forecast->hex->Used()-paid,--remainingSlices,pendingSiblingWork);
       if(precisionCheck) {
         OuterIntervalPoint adjacent = point;
         adjacent.precisionProbe = true;
@@ -265,7 +330,7 @@ public:
     const unsigned panelStart = evaluations;
     const unsigned panelSlices = logarithmic && !budgetLimited ? 20U : primary.kronrod;
     const unsigned ruleType = OuterWorkForecast::RuleType(interval,logarithmic);
-    if(forecast != nullptr && depth == 0) forecast->pendingSlices[ruleType] -= logarithmic ? 20U : selected.kronrod;
+    if(forecast != nullptr && depth == 0) { forecast->panelType = ruleType; forecast->pendingSlices[ruleType] -= logarithmic ? 20U : selected.kronrod; }
     bool reduce = interval.mapping != 0 && !Resolved(primary,interval,left,right);
     if(!reduce) {
       if(logarithmic && !budgetLimited) { ++Statistics(dimension).transformedPanels; ++Statistics(dimension).logarithmicPanels; }
@@ -285,7 +350,7 @@ public:
           shared->Read(degree,block,active,values,errors);
           if(childAccuracy) shared->blocks = blocks;
         }
-        else childAccuracy = Panel(primary,context,sample,interval,left,right,active,absoluteH,absoluteD,relative,maximumEvaluations,evaluations,dimension,false,logarithmic && !budgetLimited,values,errors);
+        else childAccuracy = Panel(primary,context,sample,interval,left,right,active,absoluteH,absoluteD,relative,maximumEvaluations,evaluations,dimension,false,logarithmic && !budgetLimited,values,errors,forecast != nullptr && forecast->hex != nullptr ? forecast : nullptr,pendingSiblingWork);
         if(forecast != nullptr && childAccuracy && !budgetLimited) {
           forecast->sampledWork[ruleType] += evaluations-panelStart;
           forecast->sampledSlices[ruleType] += panelSlices;
@@ -339,7 +404,8 @@ public:
     if(forecast != nullptr) {
       const unsigned panelWork = evaluations-panelStart;
       rightWork = static_cast<double>(panelWork)*selected.kronrod/panelSlices;
-      if(panelWork+rightWork+pendingSiblingWork+forecast->PendingWork() > maximumEvaluations-evaluations) {
+      if(forecast->hex != nullptr) forecast->hex->CheckRemaining(panelWork+rightWork+pendingSiblingWork+forecast->PendingWork());
+      else if(panelWork+rightWork+pendingSiblingWork+forecast->PendingWork() > maximumEvaluations-evaluations) {
         ++Statistics(dimension).predictedBudgetRetries;
         throw PredictedBudgetExhaustion();
       }

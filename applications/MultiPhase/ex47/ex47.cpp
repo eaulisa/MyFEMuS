@@ -2568,7 +2568,7 @@ void TestReviewedWeightState() {
   Check(afterH == originalH && afterD == originalD,"cache hits retain the last actually integrated pair");
 }
 
-void TestHexElements(const std::string& path, unsigned nodes, const std::string& moments, bool benchmark);
+void TestHexElements(const std::string& path, unsigned nodes, const std::string& moments, bool benchmark, bool capped);
 void TestAxisCuts();
 void TestNodalFamilies(bool benchmark);
 
@@ -2584,7 +2584,7 @@ int main(int argc, char** argv) {
     bool weightTests = false;
     bool weightBenchmark = false;
     std::string hex27Fixture, hexMoments;
-    bool hexBenchmark = false, axisTests = false;
+    bool hexBenchmark = false, cappedHex = false, axisTests = false;
     unsigned hexNodes = 27;
     FEOrder dataFamily = SECOND;
     unsigned weightDimension = 0;
@@ -2605,6 +2605,7 @@ int main(int argc, char** argv) {
       else if(option == "--benchmark-algebra") algebraBenchmark = true;
       else if(option == "--test-axis-cuts") axisTests = true;
       else if(option == "--benchmark-hex-elements" && i+1 < argc) { hex27Fixture = argv[++i]; hexBenchmark = true; }
+      else if(option == "--benchmark-capped-hex-elements" && i+1 < argc) { hex27Fixture = argv[++i]; cappedHex = true; }
       else if(option == "--test-nodal-families") familyTests = true;
       else if(option == "--benchmark-nodal-families") familyBenchmark = true;
       else if(option == "--test-weights") weightTests = true;
@@ -2619,7 +2620,7 @@ int main(int argc, char** argv) {
       else if(option == "--benchmark-weights") weightBenchmark = true;
       else if(option == "--weight-dimension" && i+1 < argc) { const std::string value = argv[++i]; if(value.empty() || value.find_first_not_of("0123456789") != std::string::npos) throw std::invalid_argument("Invalid weight-test dimension."); weightDimension = static_cast<unsigned>(std::stoul(value)); if(weightDimension < 1 || weightDimension > 3) throw std::invalid_argument("Weight-test dimension must be one, two, or three."); }
       else if(option == "--help") {
-        std::cout << "MultiPhase_ex47 [--cases N] [--points N] [--benchmark] [--benchmark-quadrature] [--benchmark-surface] [--benchmark-data] [--benchmark-algebra] [--test-weights] [--test-nodal-families] [--test-axis-cuts] [--benchmark-hex-elements FILE] [--benchmark-nodal-families] [--data-family linear|serendipity] [--test-hex27-elements FILE [--hex8-moments FILE|--hex20-moments FILE]] [--benchmark-weights] [--weight-dimension 1|2|3]\n";
+        std::cout << "MultiPhase_ex47 [--cases N] [--points N] [--benchmark] [--benchmark-quadrature] [--benchmark-surface] [--benchmark-data] [--benchmark-algebra] [--test-weights] [--test-nodal-families] [--test-axis-cuts] [--benchmark-hex-elements FILE] [--benchmark-capped-hex-elements FILE] [--benchmark-nodal-families] [--data-family linear|serendipity] [--test-hex27-elements FILE [--hex8-moments FILE|--hex20-moments FILE]] [--benchmark-weights] [--weight-dimension 1|2|3]\n";
         return 0;
       }
       else throw std::invalid_argument("Unknown or incomplete argument: " + option);
@@ -2627,7 +2628,7 @@ int main(int argc, char** argv) {
     if(axisTests) { TestAxisCuts(); return 0; }
     if(familyTests || familyBenchmark) { TestNodalFamilies(familyBenchmark); return 0; }
     if(!hexMoments.empty() && hex27Fixture.empty()) throw std::invalid_argument("Reduced HEX references require the recorded HEX27 fixture.");
-    if(!hex27Fixture.empty()) { TestHexElements(hex27Fixture,hexNodes,hexMoments,hexBenchmark); return 0; }
+    if(!hex27Fixture.empty()) { TestHexElements(hex27Fixture,hexNodes,hexMoments,hexBenchmark,cappedHex); return 0; }
     if(dataFamily != SECOND) {
       std::mt19937 random(470013);
       TestReconstruction(cases,points,random,dataFamily);

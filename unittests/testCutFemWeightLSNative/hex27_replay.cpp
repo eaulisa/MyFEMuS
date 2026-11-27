@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+void TestFixedHexPolicy(unsigned nodes);
 std::vector<double> EnrichHexCut(const std::vector<double>& nodal);
 
 namespace {
@@ -53,17 +54,62 @@ void TimeHexCall(unsigned element, unsigned nodes, const std::vector<double>& fi
   std::cout << element << ',' << nodes << ',' << field.size() << ',' << (combined ? 5 : 2) << ',' << std::setprecision(9) << ms << ',' << FELevelSetMoments::QuadratureWarningCount()-warnings << '\n';
 }
 
+bool MeasureCappedHex(CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad>& rule, unsigned element, unsigned blocks, const std::vector<double>& psi, const std::vector<std::vector<double>>& coordinates, const std::vector<std::vector<long double>>& rows, const std::vector<std::array<long double,5>>& reference, const std::array<long double,3>& fixedErrors) {
+  std::vector<double> volume, tangent;
+  std::vector<std::vector<double>> normals;
+  rule.SetHexFallback(true);
+  rule.ClearCache();
+  const unsigned long long warnings = FELevelSetMoments::QuadratureWarningCount();
+  const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+  const CutFemLevelSetData field(HEX,psi);
+  if(blocks == 5) rule.GetTangentialAndNormalSurfaceWeightsFromLevelSetData(field,coordinates,volume,tangent,normals,1e-8,1e-8);
+  else rule.GetTangentialSurfaceWeightsFromLevelSetData(field,coordinates,volume,tangent,1e-8,1e-8);
+  const FELevelSetMoments::HexFallbackWork& work = rule.GetLastHexFallbackWork();
+  const double ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+  if(work.evaluations[0] > 50000 || work.evaluations[1] > 50000 || (work.axes[1] < 3 && (work.axes[1] == work.axes[0] || work.retryEstimate <= 0 || work.retryEstimate > 50000*(2.0/3.0)))) throw std::runtime_error("Invalid bounded HEX adaptive attempt.");
+  if(work.fixedFibers != (work.usedFixedRule ? 49152U : 0U) || work.volumePoints%64 || (!work.usedFixedRule && work.volumePoints)) throw std::runtime_error("Invalid fixed HEX work count.");
+  if(blocks == 5 && normals.size() != 3) throw std::runtime_error("Missing capped HEX normal weights.");
+  std::array<long double,5> worst = {};
+  long double relativeTangent = 0, volumeError = 0;
+  for(unsigned w = 0; w < blocks; ++w) {
+    const std::vector<double>& weights = w == 0 ? volume : (w == 1 ? tangent : normals[w-2]);
+    if(weights.size() != rule.GetGaussQuadraturePointNumber()) throw std::runtime_error("Missing capped HEX weights.");
+    for(unsigned n = 0; n < rows.size(); ++n) {
+      long double value = 0;
+      for(unsigned gp = 0; gp < weights.size(); ++gp) value += rows[n][gp]*weights[gp];
+      if(!std::isfinite(value)) throw std::runtime_error("Nonfinite capped HEX moment.");
+      const long double error = std::abs(value-reference[n][w]);
+      worst[w] = std::max(worst[w],w == 0 ? error : error/(1+std::abs(reference[n][w])));
+      if(w == 0 && n == 0) volumeError = error;
+      if(w == 1 && error > 0) relativeTangent = std::max(relativeTangent,reference[n][w] == 0 ? std::numeric_limits<long double>::infinity() : error/std::abs(reference[n][w]));
+    }
+  }
+  std::cout << std::setprecision(16) << element << ',' << psi.size() << ',' << blocks << ',' << work.axes[0] << ',' << work.evaluations[0] << ',' << work.projectedWork[0] << ',' << work.axes[1] << ',' << work.evaluations[1] << ',' << work.retryEstimate << ',' << work.projectedWork[1] << ',' << work.fixedFibers << ',' << work.volumePoints << ',' << ms << ',' << FELevelSetMoments::QuadratureWarningCount()-warnings << ',' << volumeError << ',' << relativeTangent;
+  for(unsigned w = 0; w < worst.size(); ++w) { std::cout << ','; if(w < blocks) std::cout << worst[w]; }
+  std::cout << '\n';
+  if(psi.size() == 27 && work.fixedFibers == 0 && (relativeTangent > 1e-8L || *std::max_element(worst.begin(),worst.end()) > 1e-8L)) throw std::runtime_error("An adaptive HEX27 result missed its reference tolerance.");
+  if(work.usedFixedRule) for(unsigned w = 0; w < blocks; ++w) {
+    const long double benchmark = fixedErrors[std::min(w,2U)];
+    if(worst[w] > benchmark*(1+1e-6L)+5e-13L) throw std::runtime_error("Fixed HEX reference error increased for element "+std::to_string(element)+" weight "+std::to_string(w));
+  }
+  return work.fixedFibers != 0;
 }
 
-void TestHexElements(const std::string& path, unsigned nodes, const std::string& moments, bool benchmark) {
-  const std::array<unsigned,47> elements = {{7325,7691,23611,62600,62639,62641,62648,62749,62928,62932,63591,63641,63797,63950,63955,63957,64113,64118,67379,67540,67750,67908,68935,69421,69428,69490,69491,69612,12972,74158,0,27972,1742,70762,6355,40139,43686,5091,17138,66965,1743,6356,17139,40140,1744,12984,27976}};
+}
+
+void TestHexElements(const std::string& path, unsigned nodes, const std::string& moments, bool benchmark, bool capped) {
+  const std::array<unsigned,49> elements = {{7325,7691,23611,62600,62639,62641,62648,62749,62928,62932,63591,63641,63797,63950,63955,63957,64113,64118,67379,67540,67750,67908,68935,69421,69428,69490,69491,69612,12972,74158,0,27972,1742,70762,6355,40139,43686,5091,17138,66965,1743,6356,17139,40140,1744,12984,27976,6357,74161}};
   const std::array<const char*,5> names = {{"volume","tangential","nx","ny","nz"}};
-  std::ifstream input(path), reduced(moments);
+  std::ifstream input(path), reduced(moments), fixedReference;
+  if(capped) fixedReference.open(path.substr(0,path.find_last_of("/\\")+1)+"hex_fixed_degree5_errors.txt");
   if(!input || (nodes != 27 && !reduced)) throw std::runtime_error("Cannot open recorded HEX fixtures.");
   CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad> five(HEX,5,"legendre"), two(HEX,5,"legendre");
   const std::vector<std::vector<long double>> rows = Hex27MomentRows(five);
   if(benchmark) std::cout << "element,cut_nodes,basis_nodes,weights,ms,warnings\n";
+  if(capped) std::cout << "element,nodes,weights,axis1,work1,forecast1,axis2,work2,retry_estimate,forecast2,fixed_fibers,volume_points,ms,warnings,phase_error,tangent_relative,volume_abs,tangent_scaled,nx_scaled,ny_scaled,nz_scaled\n";
   unsigned failed = 0, warningCases = 0, momentFailures = 0, relativeTangentialFailures = 0, differentWeights = 0;
+  unsigned fixedCalls = 0;
+  bool freshBudgetSuccess = false, earlyDirectFallback = false;
   for(unsigned element : elements) {
     ReadHexHeader(input,27,element);
     std::vector<double> psi(27), volume, tangential, twoVolume, twoTangential;
@@ -83,6 +129,20 @@ void TestHexElements(const std::string& path, unsigned nodes, const std::string&
     }
     if(nodes != 27) { ReadHexHeader(reduced,nodes,element); ReadHexMoments(reduced,expected,element); }
     psi.resize(nodes);
+    if(capped) {
+      unsigned id;
+      std::array<std::array<long double,3>,3> fixedErrors;
+      if(!(fixedReference >> id) || id != element) throw std::runtime_error("Missing fixed HEX error reference for element "+std::to_string(element));
+      for(std::array<long double,3>& errors : fixedErrors) for(long double& value : errors) if(!(fixedReference >> value) || !std::isfinite(value) || value < 0) throw std::runtime_error("Invalid fixed HEX error reference.");
+      const unsigned family = nodes == 8 ? 0 : (nodes == 20 ? 1 : 2);
+      fixedCalls += MeasureCappedHex(two,element,2,psi,coordinates,rows,expected,fixedErrors[family]);
+      fixedCalls += MeasureCappedHex(five,element,5,psi,coordinates,rows,expected,fixedErrors[family]);
+      for(const FELevelSetMoments::HexFallbackWork* work : {&two.GetLastHexFallbackWork(),&five.GetLastHexFallbackWork()}) {
+        if(!work->usedFixedRule && work->axes[1] < 3 && work->evaluations[0]+work->evaluations[1] > 50000) freshBudgetSuccess = true;
+        if(work->usedFixedRule && work->axes[1] == 3 && work->evaluations[0] < 50000 && work->projectedWork[0] > 50000) earlyDirectFallback = true;
+      }
+      continue;
+    }
     const CutFemLevelSetData data(HEX,psi);
     const unsigned long long initialWarnings = FELevelSetMoments::QuadratureWarningCount(), retries = FELevelSetMoments::OuterIntervalQuadrature::Statistics(3).predictedBudgetRetries;
     five.GetTangentialAndNormalSurfaceWeightsFromLevelSetData(data,coordinates,volume,tangential,normals,1e-8,1e-8);
@@ -118,8 +178,10 @@ void TestHexElements(const std::string& path, unsigned nodes, const std::string&
     }
   }
   std::string extra;
-  if((input >> extra) || (nodes != 27 && (reduced >> extra))) throw std::runtime_error("Unexpected data after the recorded HEX elements.");
-  if(benchmark) return;
+  if((input >> extra) || (nodes != 27 && (reduced >> extra)) || (capped && (fixedReference >> extra))) throw std::runtime_error("Unexpected data after the recorded HEX elements.");
+  if(capped) TestFixedHexPolicy(nodes);
+  if(capped && (fixedCalls == 0 || fixedCalls == 2*elements.size() || !freshBudgetSuccess || !earlyDirectFallback)) throw std::runtime_error("Bounded HEX replay must exercise an early direct fallback and a successful fresh budget.");
+  if(benchmark || capped) return;
   std::cout << "HEX" << nodes << " checked " << elements.size() << " elements, " << elements.size()*rows.size()*7 << " fitted moments, " << warningCases << " elements with warnings, " << momentFailures << " above mixed tolerance, " << relativeTangentialFailures << " above relative tangential tolerance, " << differentWeights << " with differing shared weights.\n";
   if(failed) throw std::runtime_error(std::to_string(failed)+" recorded HEX"+std::to_string(nodes)+" elements failed.");
 }

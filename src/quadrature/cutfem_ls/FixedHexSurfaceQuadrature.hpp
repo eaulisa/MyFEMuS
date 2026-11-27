@@ -1,0 +1,125 @@
+#ifndef FEMUS_FIXED_HEX_SURFACE_QUADRATURE_HPP
+#define FEMUS_FIXED_HEX_SURFACE_QUADRATURE_HPP
+
+#include "CutFemPreparedMoments.hpp"
+
+namespace FELevelSetMoments {
+
+class FixedHexSurfaceQuadrature {
+  static LineIntegration::FullStripRule BuildRule(unsigned order) {
+    LineIntegration::FullStripRule rule;
+    LineIntegration::GaussRule(order,rule.points,rule.weights);
+    return rule;
+  }
+
+  static void VolumeInterval(long double a, long double b, long double phase, unsigned axis, const std::array<std::array<long double,3>,3>& gradient, std::vector<long double>& moments) {
+    static const LineIntegration::FullStripRule rule = BuildRule(64);
+    const long double length = b-a, width = phase*length;
+    for(unsigned j = 0; j < rule.points.size(); ++j) {
+      const long double t = a+length*rule.points[j];
+      std::array<long double,3> squared;
+      for(unsigned d = 0; d < 3; ++d) {
+        const long double g = gradient[d][0]+t*(gradient[d][1]+t*gradient[d][2]);
+        squared[d] = g*g;
+      }
+      const long double sum = squared[0]+squared[1]+squared[2];
+      long double weight = (width*rule.weights[j])*(sum > 0 ? squared[axis]/sum : 1.0L/3);
+      for(long double& moment : moments) { moment += weight; weight *= t; }
+    }
+  }
+
+  template<unsigned blocks> static bool Fiber(SurfaceSlice& slice, unsigned axis, unsigned localAxis, long double transverse, long double measureScale, const std::array<const long double*,3>& plane, std::vector<long double>& point, std::vector<long double>& volume, std::vector<std::array<long double,blocks>>& line, HexFallbackWork& work, bool computeVolume) {
+    CutFemLevelSetData::LineAnalysis cut;
+    slice.field.AnalyzeLocalFiber(localAxis,transverse,cut);
+    if(cut.identicallyZero) { cut.positiveIntervalCount = 1; cut.positiveIntervals[0] = {0,1}; }
+    if((!computeVolume || cut.positiveIntervalCount == 0) && cut.rootCount == 0) return false;
+    std::fill(line.begin(),line.end(),std::array<long double,blocks>{});
+    if(computeVolume && cut.positiveIntervalCount) {
+      std::array<std::array<long double,3>,3> gradient;
+      for(unsigned d = 0; d < 3; ++d) for(unsigned k = 0; k < 3; ++k) {
+        const unsigned start = localAxis == 0 ? 3*k : k, stride = localAxis == 0 ? 1 : 3;
+        const long double* p = plane[d]+start;
+        gradient[d][k] = p[0]+transverse*(p[stride]+transverse*p[2*stride]);
+      }
+      std::fill(volume.begin(),volume.end(),0.0L);
+      for(unsigned i = 0; i < cut.positiveIntervalCount; ++i) VolumeInterval(cut.positiveIntervals[i][0],cut.positiveIntervals[i][1],cut.identicallyZero ? 0.5L : 1.0L,axis,gradient,volume);
+      work.volumePoints += 64U*cut.positiveIntervalCount;
+      for(unsigned k = 0; k < line.size(); ++k) line[k][0] = volume[k];
+    }
+    point[1-localAxis] = transverse;
+    for(unsigned r = 0; r < cut.rootCount; ++r) {
+      const CutFemLevelSetData::LineRoot& root = cut.roots[r];
+      if(root.multiplicity != 1 || root.derivative == 0) continue;
+      point[localAxis] = root.coordinate;
+      std::array<long double,3> gradient;
+      slice.field.GetRootGradient(point,gradient);
+      gradient[axis] = root.derivative;
+      const long double squared = gradient[0]*gradient[0]+gradient[1]*gradient[1]+gradient[2]*gradient[2];
+      const PhysicalSurfaceMetric metric = slice.plane.EvaluateMetric(localAxis == 0 ? 2U : 1U,transverse,root.coordinate);
+      // The three charts form a partition of unity with weights (d_i G)^2 / |grad G|^2.
+      const long double factor = (root.boundary == 0 ? 1.0L : 0.5L)*std::abs(root.derivative)/squared/metric.norm;
+      long double power = 1;
+      for(unsigned k = 0; k < line.size(); ++k) {
+        const long double weight = factor*power;
+        if(blocks != 4) line[k][1] += measureScale*weight;
+        constexpr unsigned firstNormal = blocks == 4 ? 1 : 2;
+        for(unsigned component = firstNormal; component < blocks; ++component) line[k][component] += weight*metric.gradient[component-firstNormal];
+        power *= root.coordinate;
+      }
+    }
+    return true;
+  }
+
+public:
+  template<unsigned blocks> static void Integrate(const CutFemLevelSetData& field, const std::vector<std::vector<double>>& coordinates, unsigned degree, PreparedMomentWorkspace& workspace, std::vector<std::array<long double,blocks>>& moments, HexFallbackWork& work, std::vector<long double>& powers, bool computeVolume) {
+    static_assert(blocks == 2 || blocks == 4 || blocks == 5,"Unsupported HEX surface moment set.");
+    const LineIntegration::FullStripRule& rule = TransverseRule();
+    const unsigned size = degree+1;
+    const long double measureScale = field.GetUnitToReferenceMeasureScale();
+    PrepareMetric(field,coordinates,workspace);
+    moments.assign(size*(size+1)*(size+2)/6,{});
+    std::vector<std::array<long double,blocks>> line(size), layer(size*size);
+    std::vector<long double> point(2), volume(size);
+    if(powers.size() != rule.points.size()*size) {
+      powers.resize(rule.points.size()*size);
+      for(unsigned i = 0; i < rule.points.size(); ++i) {
+        powers[i*size] = rule.weights[i];
+        for(unsigned k = 1; k < size; ++k) powers[i*size+k] = rule.points[i]*powers[i*size+k-1];
+      }
+    }
+    SurfaceSlice slice;
+    for(unsigned axis = 0; axis < 3; ++axis) {
+      unsigned outer, middle;
+      Hex27OtherAxes(axis,outer,middle);
+      const unsigned localAxis = axis < middle ? 0 : 1;
+      for(unsigned i = 0; i < rule.points.size(); ++i) {
+        field.Restrict(outer,rule.points[i],slice.field,true);
+        field.RestrictComponents(outer,rule.points[i],workspace.metricDegree,workspace.metric,slice.metric);
+        slice.plane.Bind(slice.field,field.GetNormalizationScale(),true,true,-1,&slice.metric,workspace.metricDegree,nullptr);
+        std::array<const long double*,3> plane;
+        if(computeVolume) for(unsigned d = 0; d < 3; ++d) plane[d] = slice.field.GetRootDerivativeCoefficients(d).data();
+        std::fill(layer.begin(),layer.end(),std::array<long double,blocks>{});
+        for(unsigned j = 0; j < rule.points.size(); ++j) {
+          ++work.fixedFibers;
+          if(!Fiber<blocks>(slice,axis,localAxis,rule.points[j],measureScale,plane,point,volume,line,work,computeVolume)) continue;
+          for(unsigned b = 0; b < size; ++b) for(unsigned c = 0; c < size-b; ++c) for(unsigned w = 0; w < blocks; ++w) layer[b*size+c][w] += powers[j*size+b]*line[c][w];
+        }
+        std::array<unsigned,3> exponents;
+        for(unsigned a = 0; a < size; ++a) for(unsigned b = 0; b < size-a; ++b) for(unsigned c = 0; c < size-a-b; ++c) {
+          exponents[outer] = a;
+          exponents[middle] = b;
+          exponents[axis] = c;
+          std::array<long double,blocks>& result = moments[HexMomentIndex(exponents[0],exponents[1],exponents[2])];
+          for(unsigned w = 0; w < blocks; ++w) result[w] += powers[i*size+a]*layer[b*size+c][w];
+        }
+      }
+    }
+  }
+
+private:
+  static const LineIntegration::FullStripRule& TransverseRule() { static const LineIntegration::FullStripRule rule = BuildRule(128); return rule; }
+};
+
+}
+
+#endif

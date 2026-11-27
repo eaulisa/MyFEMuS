@@ -251,6 +251,7 @@ public:
   }
 
   static void Sample(SurfaceEndpointData& data, const SurfaceEndpointDomain& cell, unsigned outer, long double coordinate, const std::vector<unsigned char>& active, std::vector<long double>& values, std::vector<long double>& errors, long double allocation) {
+    HexAdaptiveBudget::Charge();
     ++data.evaluations;
     ++Statistics().outerSamples;
     unsigned first;
@@ -325,10 +326,67 @@ public:
     if(interval.mapping != 0) ++Statistics().endpointStrips;
   }
 
+  static unsigned PanelSlices(const SurfaceEndpointData& data, const OuterInterval& interval) {
+    return interval.logarithmic ? 20U : data.quadratureRules.Select(3,interval.mapping != 0);
+  }
+
+  // Price the other projections from their actual endpoint panels and the work observed on the first axis.
+  static bool SelectHexRetry(SurfaceEndpointData& data, HexAdaptiveBudget& budget, double retryBudgetFraction) {
+    const unsigned samples = budget.firstSamples[0]+budget.firstSamples[1]+budget.firstSamples[2];
+    if(budget.attempt != 0 || samples < 8 || budget.firstPlanSlices == 0 || budget.Axis() >= 3) return false;
+    const double pooledMean = (budget.firstWork[0]+budget.firstWork[1]+budget.firstWork[2])/samples;
+    const double pooledSquare = (budget.firstSquaredWork[0]+budget.firstSquaredWork[1]+budget.firstSquaredWork[2])/samples;
+    std::array<double,3> rate;
+    double firstBaseline = 0;
+    for(unsigned type = 0; type < rate.size(); ++type) {
+      const unsigned count = budget.firstSamples[type];
+      const double mean = count >= 8 ? budget.firstWork[type]/count : pooledMean;
+      const double square = count >= 8 ? budget.firstSquaredWork[type]/count : pooledSquare;
+      rate[type] = mean+std::sqrt(std::max(0.0,square-mean*mean));
+      firstBaseline += budget.firstPlan[type]*rate[type];
+    }
+    const double firstEstimate = std::max(static_cast<double>(budget.Used()),budget.work.projectedWork[0]);
+    const double refinement = std::max(1.0,firstEstimate/firstBaseline);
+    unsigned best = 3;
+    double least = std::numeric_limits<double>::infinity();
+    for(unsigned axis = 0; axis < 3; ++axis) {
+      if(axis == budget.Axis()) continue;
+      bool weak;
+      long double energy[3];
+      const unsigned inner = Direction(data,axis,weak,energy);
+      double estimate = rate[0];
+      if(!Independent(data,axis)) {
+        const std::vector<EndpointProjectionEvent>* events;
+        try { events = &data.projection->Events(*data.prepared,axis,inner < 3 ? inner : data.preferredInner,inner < 3,Statistics().criticalSearches,Statistics().eventBuilds); }
+        catch(const std::runtime_error&) { continue; }
+        estimate = 0;
+        for(unsigned n = 1; n < events->size(); ++n) {
+          const EndpointProjectionEvent& a = (*events)[n-1], &b = (*events)[n];
+          if(!(b.point > a.point)) continue;
+          for(const OuterInterval& interval : OuterIntervalQuadrature::Plan(a.point,b.point,a.exponent,b.exponent,3,true,true,a.logarithmic,b.logarithmic)) {
+            const double panel = PanelSlices(data,interval)*rate[OuterWorkForecast::RuleType(interval,interval.logarithmic)];
+            estimate += panel;
+            // Reserve one bisection for a transformed panel without a certified transverse graph.
+            if(inner == 3 && interval.mapping != 0) estimate += panel+data.quadratureRules.Select(3,true)*rate[1];
+          }
+        }
+      }
+      estimate *= refinement;
+      if(estimate > 0 && estimate < least) { best = axis; least = estimate; }
+    }
+    if(best == 3) return false;
+    budget.work.retryEstimate = least;
+    if(least > retryBudgetFraction*budget.limit) return false;
+    budget.attempt = 1;
+    budget.Axis() = best;
+    return true;
+  }
+
   static void IntegrateParent(SurfaceEndpointData& data, const SurfaceEndpointDomain& cell, std::vector<long double>& total, std::vector<long double>& totalErrors, unsigned costlyOuter = 3) {
     const std::vector<unsigned char> active = data.requested;
     const int phase = Phase(data,cell);
     if(phase != 0) { if(phase > 0) Full(data,cell,total,totalErrors,active); ++data.accepted; return; }
+    HexAdaptiveBudget* bounded = HexAdaptiveBudget::Active();
     unsigned preferred = data.preferredOuter;
     const bool chooseShared = preferred == 3 && cell.shared != nullptr && cell.shared->surfaceBlocks != 0;
     if(chooseShared) {
@@ -346,6 +404,7 @@ public:
       }
       if(axial > 0 && transverse <= 1e-10L*axial) preferred = data.preferredOuter = 3;
     }
+    if(bounded != nullptr && bounded->Axis() < 3 && data.preferredOuter == 3) preferred = bounded->Axis();
     bool weak = false;
     long double energy[3];
     const unsigned inner = Direction(data,preferred,weak,energy);
@@ -378,13 +437,15 @@ public:
       }
       const unsigned outer = axes[attempt];
       if(data.preferredOuter < 3 && outer != data.preferredOuter) continue;
+      if(bounded != nullptr && bounded->Axis() == 3) bounded->Axis() = outer;
+      if(bounded != nullptr && data.preferredOuter == 3 && bounded->Axis() != outer) continue;
       if(data.activeOuter != outer) {
         data.activeOuter = outer;
         data.evaluationLimit = data.evaluations+std::min(data.maximumEvaluations,std::numeric_limits<unsigned>::max()-data.evaluations);
       }
       if(chooseShared) cell.shared->outer = outer;
-      const bool hasAlternative = data.preferredOuter == 3 && attempt+1U < axes.size();
-      const bool forecastEnabled = !data.retainUncertified && data.preferredOuter == 3 && attempt+1U < directionCount;
+      const bool hasAlternative = bounded == nullptr && data.preferredOuter == 3 && attempt+1U < axes.size();
+      const bool forecastEnabled = bounded != nullptr || (!data.retainUncertified && data.preferredOuter == 3 && attempt+1U < directionCount);
       std::vector<long double> values(total.size(),0);
       std::vector<long double> errors(total.size(),0);
       const unsigned long long previousWarnings = QuadratureWarningCount();
@@ -428,10 +489,15 @@ public:
             for(const OuterInterval& interval : plan) {
               if(forecastEnabled) {
                 intervals.emplace_back(interval,budget/plan.size());
-                forecast.pendingSlices[OuterWorkForecast::RuleType(interval,interval.logarithmic)] += interval.logarithmic ? 20U : data.quadratureRules.Select(3,interval.mapping != 0);
+                forecast.pendingSlices[OuterWorkForecast::RuleType(interval,interval.logarithmic)] += PanelSlices(data,interval);
               }
               else Adaptive(data,cell,outer,interval,budget/plan.size(),active,values,errors,nullptr);
             }
+          }
+          if(bounded != nullptr) {
+            forecast.hex = bounded;
+            forecast.firstPlan = bounded->firstPlanSlices == 0;
+            if(forecast.firstPlan) { bounded->firstPlanSlices = forecast.PendingSlices(); bounded->firstPlan = forecast.pendingSlices; }
           }
           for(const std::pair<OuterInterval,long double>& entry : intervals) Adaptive(data,cell,outer,entry.first,entry.second,active,values,errors,&forecast);
         }
@@ -444,9 +510,9 @@ public:
       }
       // A prediction defers the axis once so it can finish if every alternative fails.
       catch(const PredictedBudgetExhaustion&) { axes.push_back(outer); }
-      catch(const QuadratureAccuracyRetry& error) { failure = std::runtime_error(error.what()); accuracyFailure = true; if(accuracyOuter >= 3) accuracyOuter = outer; }
-      catch(const OuterQuadratureResolutionError& error) { failure = std::runtime_error(error.what()); accuracyFailure = true; if(accuracyOuter >= 3) accuracyOuter = outer; }
-      catch(const std::runtime_error& error) { failure = std::runtime_error(error.what()); if(!hasAlternative && data.RemainingEvaluations() == 0 && !available && !accuracyFailure) throw; }
+      catch(const QuadratureAccuracyRetry& error) { if(bounded != nullptr) throw HexAdaptiveLimitReached(); failure = std::runtime_error(error.what()); accuracyFailure = true; if(accuracyOuter >= 3) accuracyOuter = outer; }
+      catch(const OuterQuadratureResolutionError& error) { if(bounded != nullptr) throw HexAdaptiveLimitReached(); failure = std::runtime_error(error.what()); accuracyFailure = true; if(accuracyOuter >= 3) accuracyOuter = outer; }
+      catch(const std::runtime_error& error) { if(bounded != nullptr) throw HexAdaptiveLimitReached(); failure = std::runtime_error(error.what()); if(!hasAlternative && data.RemainingEvaluations() == 0 && !available && !accuracyFailure) throw; }
     }
     if(accuracyFailure && !data.retainUncertified) {
       const unsigned previousOuter = data.preferredOuter;
