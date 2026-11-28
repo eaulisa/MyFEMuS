@@ -63,16 +63,18 @@ struct OuterQuadratureRules {
   unsigned tangent2D = 15;
   unsigned regular3D = 15;
   unsigned tangent3D = 15;
+  unsigned initialEndpointPanels2D = 4;
 
   void Validate() const {
     GaussKronrodRules::Index(regular2D);
     GaussKronrodRules::Index(tangent2D);
     GaussKronrodRules::Index(regular3D);
     GaussKronrodRules::Index(tangent3D);
+    if(initialEndpointPanels2D != 1 && initialEndpointPanels2D != 2 && initialEndpointPanels2D != 4) throw std::invalid_argument("The 2D endpoint start must have 1, 2 or 4 panels.");
   }
 
   bool SameAs(const OuterQuadratureRules& other) const {
-    return regular2D == other.regular2D && tangent2D == other.tangent2D && regular3D == other.regular3D && tangent3D == other.tangent3D;
+    return regular2D == other.regular2D && tangent2D == other.tangent2D && regular3D == other.regular3D && tangent3D == other.tangent3D && initialEndpointPanels2D == other.initialEndpointPanels2D;
   }
 
   unsigned Select(unsigned dimension, bool tangent) const {

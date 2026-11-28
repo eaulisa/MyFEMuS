@@ -322,6 +322,30 @@ public:
 
   template<class Context> static void Adaptive(Context& context, void (*sample)(Context&, const OuterIntervalPoint&, const std::vector<unsigned char>&, std::vector<long double>&, std::vector<long double>&, long double, long double, long double), const OuterInterval& interval, long double left, long double right, long double absoluteH, long double absoluteD, long double relative, unsigned depth, unsigned maximumDepth, unsigned maximumEvaluations, unsigned& evaluations, unsigned& accepted, unsigned dimension, const std::vector<unsigned char>& requested, std::vector<long double>& total, std::vector<long double>& totalErrors, const OuterQuadratureRules& rules = OuterQuadratureRules(), SharedSurfacePanel* shared = nullptr, unsigned degree = 0, unsigned block = 0, unsigned surfaceBlocks = 0, OuterWorkForecast* forecast = nullptr, double pendingSiblingWork = 0) {
     QuadratureWarningScope warningScope(dimension == 2 ? "2D outer quadrature" : "3D outer quadrature");
+    // The initial endpoints are equally spaced in the transformed parameter.
+    if(depth == 0 && dimension == 2 && interval.mapping != 0 && !interval.logarithmic && rules.initialEndpointPanels2D > 1 && maximumDepth > 0) {
+      const unsigned panels = maximumDepth == 1 ? 2U : rules.initialEndpointPanels2D;
+      const unsigned startDepth = panels == 4 ? 2U : 1U;
+      const long double step = (right-left)/panels;
+      std::vector<long double> sums = total;
+      std::vector<long double> errors = totalErrors;
+      unsigned completed = accepted;
+      for(unsigned i = 0; i < panels; ++i) {
+        const long double sBegin = left+i*step;
+        const long double sEnd = i+1 == panels ? right : left+(i+1)*step;
+        if(!(sEnd > sBegin)) throw OuterQuadratureResolutionError("An initial 2D endpoint panel is below parameter resolution.");
+        SharedSurfacePanel* child = shared;
+        for(unsigned level = startDepth; level > 0 && child != nullptr; --level) {
+          if(child->children.empty() && surfaceBlocks != 0) child->children.resize(2);
+          child = child->children.empty() ? nullptr : &child->children[(i>>(level-1U)) & 1U];
+        }
+        Adaptive(context,sample,interval,sBegin,sEnd,absoluteH/panels,absoluteD/panels,relative,startDepth,maximumDepth,maximumEvaluations,evaluations,completed,dimension,requested,sums,errors,rules,child,degree,block,surfaceBlocks,forecast,pendingSiblingWork);
+      }
+      total.swap(sums);
+      totalErrors.swap(errors);
+      accepted = completed;
+      return;
+    }
     std::vector<unsigned char> active = requested;
     std::vector<long double> values, errors;
     bool haveEstimate = false;

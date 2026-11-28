@@ -269,6 +269,36 @@ void CheckMetricCache(GeomElType shape, FEOrder family, const femus::basis& basi
   }
 }
 
+void RecordEndpointOffset(std::vector<long double>& offsets, const FELevelSetMoments::OuterIntervalPoint& point, const std::vector<unsigned char>& active, std::vector<long double>& values, std::vector<long double>& errors, long double, long double, long double) {
+  offsets.push_back(std::abs(point.offset));
+  values.assign(active.size(),point.jacobian);
+  errors.clear();
+}
+
+void TestDefaultEndpointPanels() {
+  for(unsigned dimension : {2U,3U}) for(int side : {-1,1}) for(long double shift : {0.L,0.5L}) {
+    FELevelSetMoments::OuterInterval interval;
+    interval.mapping = side;
+    interval.endpoint = side > 0 ? 0 : 1;
+    interval.delta = 1;
+    interval.exponent = 2;
+    interval.exactEndpoint = shift == 0;
+    interval.linearFraction = shift;
+    std::vector<long double> offsets, total(2), errors(2);
+    unsigned evaluations = 0, accepted = 0;
+    FELevelSetMoments::OuterIntervalQuadrature::Adaptive(offsets,RecordEndpointOffset,interval,0,1,1e-12L,1e-12L,1e-12L,0,28,200000,evaluations,accepted,dimension,std::vector<unsigned char>(2,1),total,errors);
+    const unsigned panels = dimension == 2 ? 4U : 1U;
+    Check(accepted == panels && offsets.size() == 15U*panels,"default endpoint panel and GK7/15 node counts");
+    for(unsigned i = 1; i <= panels; ++i) {
+      const long double s = static_cast<long double>(i)/panels;
+      const long double distance = s*(shift+(1-shift)*s);
+      unsigned nodes = 0;
+      for(long double offset : offsets) if(offset < distance) ++nodes;
+      Check(nodes == 15U*i,"default endpoint panels are equally spaced in the transformed coordinate");
+    }
+  }
+}
+
 void TestAffineNodeTolerance() {
   const std::vector<std::array<long double,3>>& nodes = CutFemLevelSetData::GetUnitReferenceNodes(HEX);
   const CutFemLevelSetData data(HEX,std::vector<double>(nodes.size(),1));
@@ -386,7 +416,7 @@ void TestAxisCuts() {
 
 void TestNodalFamilies(bool benchmark) {
   std::mt19937 random(69829);
-  if(!benchmark) { TestFittedRounding(); TestAffineNodeTolerance(); }
+  if(!benchmark) { TestFittedRounding(); TestAffineNodeTolerance(); TestDefaultEndpointPanels(); }
   const char* shapes[6] = {"HEX","TET","WEDGE","QUAD","TRI","LINE"};
   if(benchmark) std::cout << "shape cut native_ms elevated_ms speedup\n";
   for(GeomElType shape : {LINE,TRI,QUAD,TET,WEDGE,HEX}) {
