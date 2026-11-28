@@ -55,7 +55,7 @@ inline bool QuadratureExceptionActive() {
 
 class QuadratureWarningScope {
 public:
-  explicit QuadratureWarningScope(const std::string& context) {
+  template<class Text> explicit QuadratureWarningScope(const Text& context) {
     if(QuadratureWarningDepth()++ == 0) { QuadratureWarningContext() = context; QuadratureWarningMessages().clear(); }
   }
   ~QuadratureWarningScope() {
@@ -78,11 +78,11 @@ inline void WarnQuadrature(const std::string& stage, const std::string& problem,
   if(QuadratureWarningDepth() == 0) { QuadratureWarningContext() = stage; FlushQuadratureWarnings(); }
 }
 
-inline void CheckQuadratureTolerance(const std::string& stage, const std::string& problem, const std::vector<long double>& values, const std::vector<long double>& errors, long double absoluteH, long double absoluteD, long double relative, const std::vector<unsigned char>* active = nullptr) {
+template<class Stage, class Problem> inline void CheckQuadratureTolerance(const Stage& stage, const Problem& problem, const std::vector<long double>& values, const std::vector<long double>& errors, long double absoluteH, long double absoluteD, long double relative, const std::vector<unsigned char>* active = nullptr) {
   if(errors.size() != values.size() || (active != nullptr && active->size() != values.size())) throw std::invalid_argument("Invalid quadrature error-check dimensions.");
   const unsigned count = values.size()/2U;
   for(unsigned n = 0; n < values.size(); ++n) if(active == nullptr || (*active)[n]) {
-    if(!std::isfinite(values[n])) throw std::runtime_error(stage+": a quadrature moment is not finite.");
+    if(!std::isfinite(values[n])) throw std::runtime_error(std::string(stage)+": a quadrature moment is not finite.");
     const long double tolerance = (n < count ? absoluteH : absoluteD)+relative*std::abs(values[n]);
     if(!std::isfinite(errors[n]) || errors[n] < 0 || errors[n] > tolerance) WarnQuadrature(stage,problem,n,errors[n],tolerance);
   }
@@ -95,10 +95,10 @@ inline void KeepBestQuadrature(const std::vector<long double>& values, const std
   }
 }
 
-inline void RetainUncertifiedQuadrature(const std::string& stage, const std::string& problem, const std::vector<long double>& best, const std::vector<long double>& bestErrors, long double absoluteH, long double absoluteD, long double relative, std::vector<unsigned char>& active, std::vector<long double>& total, std::vector<long double>& errors) {
+template<class Stage, class Problem> inline void RetainUncertifiedQuadrature(const Stage& stage, const Problem& problem, const std::vector<long double>& best, const std::vector<long double>& bestErrors, long double absoluteH, long double absoluteD, long double relative, std::vector<unsigned char>& active, std::vector<long double>& total, std::vector<long double>& errors) {
   const unsigned count = active.size()/2U;
   for(unsigned n = 0; n < active.size(); ++n) if(active[n]) {
-    if(!std::isfinite(best[n])) throw std::runtime_error(stage+": no complete finite quadrature estimate is available.");
+    if(!std::isfinite(best[n])) throw std::runtime_error(std::string(stage)+": no complete finite quadrature estimate is available.");
     total[n] += best[n];
     errors[n] += bestErrors[n];
     active[n] = 0;

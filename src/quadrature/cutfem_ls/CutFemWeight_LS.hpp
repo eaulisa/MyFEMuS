@@ -381,11 +381,6 @@ class CutFemWeight_LS {
       rules.Validate();
       if(&positiveWeight == &deltaWeight) throw std::invalid_argument("Heaviside and delta weights require distinct output vectors.");
       if(!(absoluteTolerance > 0.) || !(relativeTolerance >= 0.) || !std::isfinite(absoluteTolerance) || !std::isfinite(relativeTolerance)) throw std::invalid_argument("Invalid nodal integration tolerance.");
-      if(geometryCoordinates != nullptr) {
-        const unsigned count = geometryCoordinates->empty() ? 0U : geometryCoordinates->front().size();
-        CutFemLevelSetData::NodalFamily(_geomElemType,count);
-        FELevelSetMoments::ValidateSurfaceGeometryCoordinates(*geometryCoordinates,_dim,count);
-      }
       if(_hexFallbackEnabled && _geomElemType == HEX && inverseSurface && shared == nullptr && geometryCoordinates != nullptr) {
         if(_activePreparedData == nullptr) _preparedData.Reset(HEX,nodalValues,_maximumCertificationDepth);
         GetBoundedHexWeights(_activePreparedData == nullptr ? _preparedData : *_activePreparedData,*geometryCoordinates,positiveWeight,&deltaWeight,nullptr,absoluteTolerance,relativeTolerance,rules);
@@ -434,6 +429,7 @@ class CutFemWeight_LS {
         }
       }
       if(_geomElemType == LINE) {
+        if(geometryCoordinates != nullptr) FELevelSetMoments::PrepareGeometry(data,*geometryCoordinates,_preparedWorkspace);
         std::vector<long double> values, errors;
         FELevelSetMoments::IntegrateLine(data,_qM,referenceSurface,inverseSurface,values,errors,computePositive);
         FELevelSetMoments::CheckQuadratureTolerance("Prepared LINE moments","moment error exceeds requested tolerance",values,errors,absoluteTolerance,absoluteTolerance,relativeTolerance);

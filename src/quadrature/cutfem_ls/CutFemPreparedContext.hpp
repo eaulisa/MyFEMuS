@@ -19,6 +19,8 @@ struct PhysicalSurfaceMetric {
   std::array<long double,3> gradient = {};
   long double norm = 0;
 
+  void CheckRegular() const { if(!(norm > 0) || !std::isfinite(norm)) throw std::domain_error("A local fiber has no regular surface metric."); }
+
   long double Factor(bool inverse, int component) const { return component >= 0 ? gradient[component]/norm : (inverse ? 1/norm : norm); }
 };
 
@@ -37,12 +39,13 @@ struct PreparedPlane {
   bool inverseSurface = false;
   int normalComponent = -1;
   PreparedStatistics* statistics = nullptr;
+  const PhysicalSurfaceMetric* constantMetric = nullptr;
   mutable std::vector<long double> point;
   mutable std::array<CutFemLevelSetData::LineAnalysis,2> localAnalysis;
   mutable std::array<long double,2> analysisCoordinate = {0,0};
   mutable std::array<bool,2> analysisReady = {false,false};
 
-  void Bind(const CutFemLevelSetData& field, long double scale, bool surface, bool inverse, int component, const std::vector<std::vector<long double>>* physicalMetric, unsigned physicalDegree, PreparedStatistics* counts) {
+  void Bind(const CutFemLevelSetData& field, long double scale, bool surface, bool inverse, int component, const std::vector<std::vector<long double>>* physicalMetric, unsigned physicalDegree, PreparedStatistics* counts, const PhysicalSurfaceMetric* constant = nullptr) {
     graphs = nullptr;
     endpoints = nullptr;
     surfaceBlocks = 0;
@@ -54,6 +57,7 @@ struct PreparedPlane {
     normalComponent = component;
     metricDegree = physicalDegree;
     statistics = counts;
+    constantMetric = constant;
     if(surface && physicalMetric == nullptr) point.resize(2);
     analysisReady.fill(false);
   }
@@ -77,7 +81,9 @@ struct PreparedPlane {
   }
 
   PhysicalSurfaceMetric EvaluateMetric(unsigned order, long double x, long double y) const {
-    const long double first = InnerAxis(order) == 0 ? y : x, second = InnerAxis(order) == 0 ? x : y;
+    if(constantMetric != nullptr) { constantMetric->CheckRegular(); return *constantMetric; }
+    const bool reversed = InnerAxis(order) == 0;
+    const long double first = reversed ? y : x, second = reversed ? x : y;
     const unsigned size = metricDegree+1;
     PhysicalSurfaceMetric result;
     for(unsigned component = 0; component < metric->size(); ++component) {
@@ -87,7 +93,7 @@ struct PreparedPlane {
       result.gradient[component] = value;
       result.norm = component == 0 ? std::abs(value) : std::hypot(result.norm,value);
     }
-    if(!(result.norm > 0) || !std::isfinite(result.norm)) throw std::domain_error("A local fiber has no regular surface metric.");
+    result.CheckRegular();
     return result;
   }
 

@@ -54,10 +54,10 @@ void TimeHexCall(unsigned element, unsigned nodes, const std::vector<double>& fi
   std::cout << element << ',' << nodes << ',' << field.size() << ',' << (combined ? 5 : 2) << ',' << std::setprecision(9) << ms << ',' << FELevelSetMoments::QuadratureWarningCount()-warnings << '\n';
 }
 
-bool MeasureCappedHex(CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad>& rule, unsigned element, unsigned blocks, const std::vector<double>& psi, const std::vector<std::vector<double>>& coordinates, const std::vector<std::vector<long double>>& rows, const std::vector<std::array<long double,5>>& reference, const std::array<long double,3>& fixedErrors) {
+bool MeasureCappedHex(CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad>& rule, unsigned element, unsigned blocks, const std::vector<double>& psi, const std::vector<std::vector<double>>& coordinates, const std::vector<std::vector<long double>>& rows, const std::vector<std::array<long double,5>>& reference, const std::array<long double,3>& fixedErrors, unsigned budget) {
   std::vector<double> volume, tangent;
   std::vector<std::vector<double>> normals;
-  rule.SetHexFallback(true);
+  rule.SetHexFallback(true,budget);
   rule.ClearCache();
   const unsigned long long warnings = FELevelSetMoments::QuadratureWarningCount();
   const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
@@ -67,8 +67,9 @@ bool MeasureCappedHex(CutFemWeight_LS<double,boost::multiprecision::cpp_bin_floa
   const FELevelSetMoments::HexFallbackWork& work = rule.GetLastHexFallbackWork();
   const double ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
   if(rule.GetPreparedStatistics().affineGeometryPreparations != rule.GetPreparedStatistics().geometryPreparations) throw std::runtime_error("Expected an affine coordinate map for recorded HEX "+std::to_string(element));
-  if(work.evaluations > 50000 || (work.evaluations > 0 && work.axis >= 3) || (work.projectedWork > 0 && (work.projectedWork <= 50000 || !work.usedFixedRule))) throw std::runtime_error("Invalid bounded HEX adaptive attempt.");
+  if(work.evaluations > budget || (work.evaluations > 0 && work.axis >= 3) || (work.projectedWork > 0 && (work.projectedWork <= budget || !work.usedFixedRule))) throw std::runtime_error("Invalid bounded HEX adaptive attempt.");
   if(work.fixedFibers != (work.usedFixedRule ? 49152U : 0U) || work.volumePoints%64 || (!work.usedFixedRule && work.volumePoints)) throw std::runtime_error("Invalid fixed HEX work count.");
+  if(budget == 0 && !work.usedFixedRule && field.GetPhase() == 0) throw std::runtime_error("A cut HEX must use the fixed rule at zero budget.");
   if(blocks == 5 && normals.size() != 3) throw std::runtime_error("Missing capped HEX normal weights.");
   std::array<long double,5> worst = {};
   long double relativeTangent = 0, volumeError = 0;
@@ -98,7 +99,8 @@ bool MeasureCappedHex(CutFemWeight_LS<double,boost::multiprecision::cpp_bin_floa
 
 }
 
-void TestHexElements(const std::string& path, unsigned nodes, const std::string& moments, bool benchmark, bool capped) {
+void TestHexElements(const std::string& path, unsigned nodes, const std::string& moments, bool benchmark, int budget) {
+  const bool capped = budget >= 0;
   const std::array<unsigned,49> elements = {{7325,7691,23611,62600,62639,62641,62648,62749,62928,62932,63591,63641,63797,63950,63955,63957,64113,64118,67379,67540,67750,67908,68935,69421,69428,69490,69491,69612,12972,74158,0,27972,1742,70762,6355,40139,43686,5091,17138,66965,1743,6356,17139,40140,1744,12984,27976,6357,74161}};
   const std::array<const char*,5> names = {{"volume","tangential","nx","ny","nz"}};
   std::ifstream input(path), reduced(moments), fixedReference;
@@ -136,8 +138,9 @@ void TestHexElements(const std::string& path, unsigned nodes, const std::string&
       if(!(fixedReference >> id) || id != element) throw std::runtime_error("Missing fixed HEX error reference for element "+std::to_string(element));
       for(std::array<long double,3>& errors : fixedErrors) for(long double& value : errors) if(!(fixedReference >> value) || !std::isfinite(value) || value < 0) throw std::runtime_error("Invalid fixed HEX error reference.");
       const unsigned family = nodes == 8 ? 0 : (nodes == 20 ? 1 : 2);
-      fixedCalls += MeasureCappedHex(two,element,2,psi,coordinates,rows,expected,fixedErrors[family]);
-      fixedCalls += MeasureCappedHex(five,element,5,psi,coordinates,rows,expected,fixedErrors[family]);
+      fixedCalls += MeasureCappedHex(two,element,2,psi,coordinates,rows,expected,fixedErrors[family],budget);
+      fixedCalls += MeasureCappedHex(five,element,5,psi,coordinates,rows,expected,fixedErrors[family],budget);
+      if(budget == 0) continue;
       const bool previouslyRetried = (nodes == 8 && element == 69612) || (nodes == 20 && element == 69490) || (nodes == 27 && element == 69491);
       for(const FELevelSetMoments::HexFallbackWork* work : {&two.GetLastHexFallbackWork(),&five.GetLastHexFallbackWork()}) {
         const bool predictedFallback = work->usedFixedRule && work->evaluations < 50000 && work->projectedWork > 50000;
@@ -182,8 +185,8 @@ void TestHexElements(const std::string& path, unsigned nodes, const std::string&
   }
   std::string extra;
   if((input >> extra) || (nodes != 27 && (reduced >> extra)) || (capped && (fixedReference >> extra))) throw std::runtime_error("Unexpected data after the recorded HEX elements.");
-  if(capped) TestFixedHexPolicy(nodes);
-  if(capped && (fixedCalls == 0 || fixedCalls == 2*elements.size() || !earlyDirectFallback)) throw std::runtime_error("Bounded HEX replay must exercise adaptive success and an early direct fallback.");
+  if(budget > 0) TestFixedHexPolicy(nodes);
+  if(budget > 0 && (fixedCalls == 0 || fixedCalls == 2*elements.size() || !earlyDirectFallback)) throw std::runtime_error("Bounded HEX replay must exercise adaptive success and an early direct fallback.");
   if(benchmark || capped) return;
   std::cout << "HEX" << nodes << " checked " << elements.size() << " elements, " << elements.size()*rows.size()*7 << " fitted moments, " << warningCases << " elements with warnings, " << momentFailures << " above mixed tolerance, " << relativeTangentialFailures << " above relative tangential tolerance, " << differentWeights << " with differing shared weights.\n";
   if(failed) throw std::runtime_error(std::to_string(failed)+" recorded HEX"+std::to_string(nodes)+" elements failed.");

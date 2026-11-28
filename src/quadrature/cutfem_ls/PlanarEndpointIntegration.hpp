@@ -119,13 +119,14 @@ public:
     if(depends[0] != depends[1]) direction = depends[0] ? 2U : 1U;
     const unsigned count = (degree+1U)*(degree+2U)/2U;
     if(requested != nullptr && requested->size() != 2U*count) throw std::invalid_argument("Invalid selective moment mask.");
-    std::vector<unsigned char> needed = requested == nullptr ? std::vector<unsigned char>(2U*count,1) : *requested;
+    std::vector<unsigned char> needed;
+    if(requested == nullptr) { needed.assign(2U*count,1); requested = &needed; }
     if(!triangle && coordinates != nullptr && prepared != nullptr && !prepared->referenceSurface && gradient == nullptr) {
       for(unsigned axis = 0; axis < 2; ++axis) if(std::fma(0.5L,(*coordinates)[2U*axis+1],(*coordinates)[2U*axis]) == 0 && prepared->data->GetReflectionParity(axis) == 1) {
+        if(requested != &needed) { needed = *requested; requested = &needed; }
         for(unsigned i = 0; i <= degree; ++i) for(unsigned j = 0; j <= degree-i; ++j) if((axis == 0 ? i : j)%2U != 0) { const unsigned n = ReferenceMomentIndex2D(degree,i,j); needed[n] = 0; needed[count+n] = 0; }
       }
     }
-    requested = &needed;
     values.assign(2U*count,0);
     errors.assign(2U*count,0);
     long double minimum;
@@ -158,12 +159,13 @@ public:
       if(!EndpointStripQuadrature::Try(coefficient,degree,triangle,computeDelta,absoluteH,absoluteD,relative,maximumDepth,maximumEvaluations,values,errors,evaluations,accepted,selected,gradient,1,nullptr,nullptr,coordinates,requested,direction,fullBoundaryDelta,rules,inverseSurface,normalComponent,prepared,parentChecksError)) throw std::runtime_error("Unsupported endpoint topology: "+EndpointStripQuadrature::Statistics().failure);
       return;
     }
-    std::vector<std::vector<long double>> working = coefficient;
+    std::vector<std::vector<long double>> transposed;
     if(selected == 2) {
-      for(unsigned i = 0; i < 3; ++i) for(unsigned j = i+1U; j < 3; ++j) std::swap(working[i][j],working[j][i]);
+      transposed = coefficient;
+      for(unsigned i = 0; i < 3; ++i) for(unsigned j = i+1U; j < 3; ++j) std::swap(transposed[i][j],transposed[j][i]);
     }
     const std::array<long double,5> parent = coordinates == nullptr ? std::array<long double,5>{0,1,0,1,1} : LineIntegration::MomentCoordinates(coordinates,selected);
-    const std::vector<unsigned char> active = LineIntegration::MomentRequest(degree,requested,selected,computeDelta);
+    std::vector<unsigned char> failed = LineIntegration::MomentRequest(degree,requested,selected,computeDelta);
     LineIntegrationStrip strip = full;
     strip.fullBoundaryDelta = fullBoundaryDelta;
     if(zeroBoundary != nullptr) {
@@ -171,14 +173,13 @@ public:
       strip.certifiedLowerZero = (*zeroBoundary)[triangle ? axis : 2U*axis] != 0;
       strip.certifiedUpperZero = (*zeroBoundary)[triangle ? 2U : 2U*axis+1U] != 0;
     }
-    std::vector<unsigned char> failed = active;
     std::vector<long double> best(2U*count,std::numeric_limits<long double>::quiet_NaN());
     std::vector<long double> bestErrors(2U*count,std::numeric_limits<long double>::infinity());
     long double budgetFactor = 1;
     for(unsigned pass = 0; pass < 5; ++pass) {
       std::vector<long double> passValues(2U*count,0);
       std::vector<long double> passErrors(2U*count,0);
-      LineIntegration::IntegrateStrip(working,degree,strip,true,!strict,computeDelta,budgetFactor*absoluteH,budgetFactor*absoluteD,budgetFactor*relative,maximumDepth,maximumEvaluations,evaluations,accepted,passValues,passErrors,gradient,&parent,&failed,rules,inverseSurface,normalComponent,prepared,selected);
+      LineIntegration::IntegrateStrip(selected == 2 ? transposed : coefficient,degree,strip,true,!strict,computeDelta,budgetFactor*absoluteH,budgetFactor*absoluteD,budgetFactor*relative,maximumDepth,maximumEvaluations,evaluations,accepted,passValues,passErrors,gradient,&parent,&failed,rules,inverseSurface,normalComponent,prepared,selected);
       KeepBestQuadrature(passValues,passErrors,failed,best,bestErrors);
       long double worst = 0;
       for(unsigned n = 0; n < failed.size(); ++n) if(failed[n]) {

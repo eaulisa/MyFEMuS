@@ -55,13 +55,12 @@ struct SurfaceEndpointDomain {
   SharedSurfaceSlices* shared = nullptr;
   bool tetrahedron = false;
   bool wedge = false;
-  std::vector<std::array<long double,3>> vertices;
-
 };
 
 struct SurfaceEndpointData {
   const CutFemLevelSetData* prepared = nullptr;
   const std::vector<std::vector<long double>>* physicalMetric = nullptr;
+  const PhysicalSurfaceMetric* constantMetric = nullptr;
   unsigned metricDegree = 0;
   unsigned long long metricRevision = 0;
   bool referenceSurface = false;
@@ -103,7 +102,10 @@ struct SurfaceOuterContext {
   SurfaceEndpointData* data = nullptr;
   const SurfaceEndpointDomain* cell = nullptr;
   unsigned outer = 0;
-
+  unsigned degree = 0;
+  std::vector<unsigned char> active, required;
+  std::vector<unsigned> indices;
+  std::vector<long double> moments, errors;
 };
 
 class SurfaceEndpointIntegration {
@@ -114,105 +116,47 @@ public:
     return data;
   }
 
-  static long double Determinant(const std::array<long double,3>& first, const std::array<long double,3>& second, const std::array<long double,3>& third) {
-    return std::fma(first[0],std::fma(second[1],third[2],-second[2]*third[1]),std::fma(-first[1],std::fma(second[0],third[2],-second[2]*third[0]),first[2]*std::fma(second[0],third[1],-second[1]*third[0])));
-  }
-
-
-
-  static long double Volume(const SurfaceEndpointDomain& cell) {
-    if(cell.wedge) return 0.5L;
-    if(!cell.tetrahedron) return (cell.vertices[1][0]-cell.vertices[0][0])*(cell.vertices[1][1]-cell.vertices[0][1])*(cell.vertices[1][2]-cell.vertices[0][2]);
-
-    std::array<long double,3> edges[3];
-    for(unsigned i = 0; i < 3; ++i) for(unsigned d = 0; d < 3; ++d) edges[i][d] = cell.vertices[i+1U][d]-cell.vertices[0][d];
-    return std::abs(Determinant(edges[0],edges[1],edges[2]))/6.0L;
-  }
-
-  static void Bounds(const SurfaceEndpointDomain& cell, std::array<long double,3>& lower, std::array<long double,3>& upper) {
-    lower = upper = cell.vertices[0];
-    for(unsigned i = 1; i < cell.vertices.size(); ++i) for(unsigned d = 0; d < 3; ++d) {
-      lower[d] = std::min(lower[d],cell.vertices[i][d]);
-      upper[d] = std::max(upper[d],cell.vertices[i][d]);
-    }
-  }
-
-  static int Phase(const SurfaceEndpointData& data, const SurfaceEndpointDomain& cell) {
+  static int Phase(const SurfaceEndpointData& data) {
     if(data.computeDelta) for(unsigned n = 0; n < data.zeroFaces.size(); ++n) if(data.zeroFaces[n] != 0) return 0;
     return data.prepared->GetPhase();
   }
 
-  static long double IntegralPower(long double left, long double right, unsigned degree) {
-    long double result = 0.0L;
-    long double power = 1.0L;
-    for(unsigned i = 0; i <= degree; ++i) {
-      result = power+left*result;
-      power *= right;
-    }
-    return (right-left)*result/(degree+1U);
-  }
-
-  static long double TetMoment(const SurfaceEndpointDomain& cell, unsigned first, unsigned second, unsigned third) {
-
-    bool standard = true;
-    for(unsigned vertex = 0; vertex < 4; ++vertex) for(unsigned axis = 0; axis < 3; ++axis) standard = standard && cell.vertices[vertex][axis] == (vertex == axis+1U ? 1.0L : 0.0L);
-    if(standard) {
-      long double value = 1.0L;
-      for(unsigned n = 2; n <= first; ++n) value *= n;
-      for(unsigned n = 2; n <= second; ++n) value *= n;
-      for(unsigned n = 2; n <= third; ++n) value *= n;
-      for(unsigned n = 2; n <= first+second+third+3U; ++n) value /= n;
-      return value;
-    }
-    std::vector<long double> coefficients(1,1.0L);
-    const unsigned powers[3] = {first,second,third};
-    unsigned degree = 0;
-    for(unsigned axis = 0; axis < 3; ++axis) for(unsigned repetition = 0; repetition < powers[axis]; ++repetition) {
-      ++degree;
-      std::vector<long double> next((degree+1U)*(degree+2U)*(degree+3U)/6U,0.0L);
-      for(unsigned i = 0; i <= degree; ++i) for(unsigned j = 0; j <= degree-i; ++j) for(unsigned k = 0; k <= degree-i-j; ++k) {
-        const unsigned zero = degree-i-j-k;
-        long double value = 0.0L;
-        if(zero != 0) value += zero*cell.vertices[0][axis]*coefficients[HexMomentIndex(i,j,k)];
-        if(i != 0) value += i*cell.vertices[1][axis]*coefficients[HexMomentIndex(i-1U,j,k)];
-        if(j != 0) value += j*cell.vertices[2][axis]*coefficients[HexMomentIndex(i,j-1U,k)];
-        if(k != 0) value += k*cell.vertices[3][axis]*coefficients[HexMomentIndex(i,j,k-1U)];
-        next[HexMomentIndex(i,j,k)] = value/degree;
-      }
-      coefficients.swap(next);
-    }
-    long double sum = 0.0L;
-    for(unsigned i = 0; i < coefficients.size(); ++i) sum += coefficients[i];
-    return Volume(cell)*sum/coefficients.size();
+  static long double UnitTetMoment(unsigned first, unsigned second, unsigned third) {
+    long double value = 1;
+    for(unsigned n = 2; n <= first; ++n) value *= n;
+    for(unsigned n = 2; n <= second; ++n) value *= n;
+    for(unsigned n = 2; n <= third; ++n) value *= n;
+    for(unsigned n = 2; n <= first+second+third+3U; ++n) value /= n;
+    return value;
   }
 
   static void Full(const SurfaceEndpointData& data, const SurfaceEndpointDomain& cell, std::vector<long double>& values, std::vector<long double>& errors, const std::vector<unsigned char>& active, long double multiplier = 1.0L) {
     const unsigned count = data.powers.size();
     for(unsigned n = 0; n < count; ++n) {
       if(!active[n]) continue;
-      long double value = cell.wedge ? ReferenceTriangleMoment(data.powers[n][0],data.powers[n][1])*IntegralPower(0,1,data.powers[n][2]) : cell.tetrahedron ? TetMoment(cell,data.powers[n][0],data.powers[n][1],data.powers[n][2]) : IntegralPower(cell.vertices[0][0],cell.vertices[1][0],data.powers[n][0])*IntegralPower(cell.vertices[0][1],cell.vertices[1][1],data.powers[n][1])*IntegralPower(cell.vertices[0][2],cell.vertices[1][2],data.powers[n][2]);
+      const std::array<unsigned,3>& power = data.powers[n];
+      const long double zMoment = 1.0L/(power[2]+1U);
+      long double value = cell.tetrahedron ? UnitTetMoment(power[0],power[1],power[2]) : (cell.wedge ? ReferenceTriangleMoment(power[0],power[1])*zMoment : (1.0L/(power[0]+1U))*(1.0L/(power[1]+1U))*zMoment);
       value *= multiplier;
       values[n] += value;
       errors[n] += (64.0L+16.0L*data.degree)*std::numeric_limits<long double>::epsilon()*std::abs(value);
     }
   }
 
-  static unsigned Direction(const SurfaceEndpointData& data, unsigned outer, bool& weak, long double* energy) {
+  static unsigned Direction(const SurfaceEndpointData& data, unsigned outer, long double* energy) {
     unsigned selected = 3;
     long double best = -1.0L;
-    weak = false;
     for(unsigned axis = 0; axis < 3; ++axis) {
       const CutFemLevelSetData::GraphCertificate& certificate = data.prepared->GetGraphCertificate(axis);
       const long double minimum = certificate.bounds[0], maximum = certificate.bounds[1];
       energy[axis] = std::max(std::abs(minimum),std::abs(maximum));
       const long double lower = minimum > 0 ? minimum : (maximum < 0 ? -maximum : 0);
       if(!certificate.strict || lower == 0 || axis == outer) continue;
-      const long double score = axis == data.preferredInner ? std::numeric_limits<long double>::infinity() : (lower > 0 ? 2+lower/std::max(energy[axis],std::numeric_limits<long double>::min()) : energy[axis]/(1+energy[axis]));
+      const long double score = axis == data.preferredInner ? std::numeric_limits<long double>::infinity() : 2+lower/std::max(energy[axis],std::numeric_limits<long double>::min());
       const long double rank = data.prepared->HasCompleteLowerGraph(axis) ? score+4 : score;
       if(rank > best) {
         best = rank;
         selected = axis;
-        weak = lower == 0.0L;
       }
     }
     return selected;
@@ -250,29 +194,45 @@ public:
     return true;
   }
 
-  static void Sample(SurfaceEndpointData& data, const SurfaceEndpointDomain& cell, unsigned outer, long double coordinate, const std::vector<unsigned char>& active, std::vector<long double>& values, std::vector<long double>& errors, long double allocation) {
+  static void Sample(SurfaceOuterContext& context, long double coordinate, const std::vector<unsigned char>& active, std::vector<long double>& values, std::vector<long double>& errors, long double allocation) {
+    SurfaceEndpointData& data = *context.data;
+    const SurfaceEndpointDomain& cell = *context.cell;
+    const unsigned outer = context.outer, count = data.powers.size();
     HexAdaptiveBudget::Charge();
     ++data.evaluations;
     ++Statistics().outerSamples;
-    unsigned first;
-    unsigned second;
+    unsigned first, second;
     Hex27OtherAxes(outer,first,second);
-    unsigned degree = 0;
-    const unsigned count = data.powers.size();
-    for(unsigned n = 0; n < count; ++n) if(active[n] || active[count+n]) degree = std::max(degree,data.powers[n][first]+data.powers[n][second]);
-    const unsigned sliceCount = (degree+1U)*(degree+2U)/2U;
+    if(active != context.active) {
+      context.degree = 0;
+      for(unsigned n = 0; n < count; ++n) if(active[n] || active[count+n]) context.degree = std::max(context.degree,data.powers[n][first]+data.powers[n][second]);
+      const unsigned sliceCount = (context.degree+1U)*(context.degree+2U)/2U;
+      context.required.assign(2*sliceCount,0);
+      context.indices.resize(count);
+      for(unsigned n = 0; n < count; ++n) if(active[n] || active[count+n]) {
+        const unsigned index = ReferenceMomentIndex2D(context.degree,data.powers[n][first],data.powers[n][second]);
+        context.indices[n] = index;
+        if(active[n]) context.required[index] = 1;
+        if(active[count+n]) context.required[sliceCount+index] = 1;
+      }
+      context.active = active;
+    }
+    const unsigned degree = context.degree, sliceCount = context.required.size()/2;
     const unsigned preferred = data.graphAxis < 3 ? data.graphAxis : data.preferredInner;
     const unsigned requestedDirection = preferred < 3 && preferred != outer ? (preferred == first ? 2U : 1U) : 0;
-    std::vector<unsigned char> required(2U*sliceCount,0);
-    for(unsigned n = 0; n < count; ++n) for(unsigned pair = 0; pair < 2; ++pair) if(active[pair*count+n]) required[pair*sliceCount+ReferenceMomentIndex2D(degree,data.powers[n][first],data.powers[n][second])] = 1;
     SharedSurfaceSlice* shared = cell.shared == nullptr ? nullptr : &cell.shared->axes[outer][coordinate];
     SurfaceSlice& slice = shared == nullptr ? data.slice : shared->slice;
     if(shared == nullptr || !shared->ready) {
       data.prepared->Restrict(outer,coordinate,slice.field,data.referenceSurface && data.physicalMetric == nullptr);
       if(data.statistics != nullptr) ++data.statistics->surfaceRestrictions;
       if(!(slice.field.GetParentMeasureScale() > 0)) throw OuterQuadratureResolutionError("A prepared 3D slice reached coordinate resolution.");
-      if(data.physicalMetric != nullptr) { data.prepared->RestrictComponents(outer,coordinate,data.metricDegree,*data.physicalMetric,slice.metric); if(data.statistics != nullptr) ++data.statistics->metricRestrictions; }
-      slice.plane.Bind(slice.field,data.normalization,data.referenceSurface,data.inverseSurface,data.normalComponent,data.physicalMetric == nullptr ? nullptr : &slice.metric,data.metricDegree,data.statistics);
+      const std::vector<std::vector<long double>>* metric = data.physicalMetric;
+      if(metric != nullptr && data.metricDegree != 0) {
+        data.prepared->RestrictComponents(outer,coordinate,data.metricDegree,*metric,slice.metric);
+        metric = &slice.metric;
+        if(data.statistics != nullptr) ++data.statistics->metricRestrictions;
+      }
+      slice.plane.Bind(slice.field,data.normalization,data.referenceSurface,data.inverseSurface,data.normalComponent,metric,data.metricDegree,data.statistics,data.constantMetric);
       slice.outerPowers.resize(data.degree+1);
       slice.outerPowers[0] = 1;
       for(unsigned k = 1; k <= data.degree; ++k) slice.outerPowers[k] = coordinate*slice.outerPowers[k-1];
@@ -287,14 +247,14 @@ public:
     slice.plane.normalComponent = data.normalComponent;
     slice.plane.surfaceBlocks = shared != nullptr && outer == cell.shared->outer ? cell.shared->surfaceBlocks : 0;
     const bool triangleSlice = slice.field.GetGeometry() == TRI;
-    std::vector<long double> moments;
-    std::vector<long double> momentErrors;
+    std::vector<long double>& moments = context.moments;
+    std::vector<long double>& momentErrors = context.errors;
     unsigned evaluations = 0;
     unsigned accepted = 0;
     unsigned selected = 0;
     try {
       if(triangleSlice) ++Statistics().triCalls; else ++Statistics().quadCalls;
-      PlanarEndpointIntegration::Integrate(slice.coefficient,degree,triangleSlice,data.computeDelta,0.01L*allocation*data.absoluteH,0.01L*allocation*data.absoluteD,0.01L*data.relative,data.maximumDepth,std::max(3U,data.RemainingEvaluations()),moments,momentErrors,evaluations,accepted,selected,nullptr,&slice.parent,&required,requestedDirection,false,&slice.boundary,data.quadratureRules,data.inverseSurface,data.normalComponent,&slice.plane,data.normalComponent >= 0);
+      PlanarEndpointIntegration::Integrate(slice.coefficient,degree,triangleSlice,data.computeDelta,0.01L*allocation*data.absoluteH,0.01L*allocation*data.absoluteD,0.01L*data.relative,data.maximumDepth,std::max(3U,data.RemainingEvaluations()),moments,momentErrors,evaluations,accepted,selected,nullptr,&slice.parent,&context.required,requestedDirection,false,&slice.boundary,data.quadratureRules,data.inverseSurface,data.normalComponent,&slice.plane,data.normalComponent >= 0);
     }
     catch(...) { data.evaluations += evaluations; throw; }
     data.evaluations += evaluations;
@@ -302,7 +262,7 @@ public:
     errors.assign(2U*count,0);
     for(unsigned n = 0; n < count; ++n) {
       if(!active[n] && !active[count+n]) { ++Statistics().skippedComponents; continue; }
-      const unsigned source = ReferenceMomentIndex2D(degree,data.powers[n][first],data.powers[n][second]);
+      const unsigned source = context.indices[n];
       const long double power = slice.outerPowers[data.powers[n][outer]];
       for(unsigned pair = 0; pair < 2; ++pair) if(active[pair*count+n]) {
         values[pair*count+n] = power*moments[pair*sliceCount+source];
@@ -312,7 +272,7 @@ public:
   }
 
   static void OuterSample(SurfaceOuterContext& context, const OuterIntervalPoint& point, const std::vector<unsigned char>& active, std::vector<long double>& values, std::vector<long double>& errors, long double absoluteH, long double absoluteD, long double relative) {
-    Sample(*context.data,*context.cell,context.outer,point.coordinate,active,values,errors,absoluteH/context.data->absoluteH);
+    Sample(context,point.coordinate,active,values,errors,absoluteH/context.data->absoluteH);
     for(unsigned n = 0; n < active.size(); ++n) if(active[n]) { values[n] *= point.jacobian; errors[n] *= point.jacobian; }
   }
 
@@ -332,7 +292,7 @@ public:
 
   static void IntegrateParent(SurfaceEndpointData& data, const SurfaceEndpointDomain& cell, std::vector<long double>& total, std::vector<long double>& totalErrors, unsigned costlyOuter = 3) {
     const std::vector<unsigned char> active = data.requested;
-    const int phase = Phase(data,cell);
+    const int phase = Phase(data);
     if(phase != 0) { if(phase > 0) Full(data,cell,total,totalErrors,active); ++data.accepted; return; }
     HexAdaptiveBudget* bounded = HexAdaptiveBudget::Active();
     unsigned preferred = data.preferredOuter;
@@ -353,9 +313,8 @@ public:
       if(axial > 0 && transverse <= 1e-10L*axial) preferred = data.preferredOuter = 3;
     }
     if(bounded != nullptr && bounded->Axis() < 3 && data.preferredOuter == 3) preferred = bounded->Axis();
-    bool weak = false;
     long double energy[3];
-    const unsigned inner = Direction(data,preferred,weak,energy);
+    const unsigned inner = Direction(data,preferred,energy);
     data.graphAxis = inner;
     if(inner < 3) ++Statistics().graphCells; else ++Statistics().generalSurfaces;
     std::vector<unsigned> axes;
@@ -408,12 +367,16 @@ public:
             powers[outer] = 0;
             for(unsigned pair = 0; pair < 2; ++pair) if(active[pair*data.powers.size()+n]) dependencies[pair*data.powers.size()+HexMomentIndex(powers[0],powers[1],powers[2])] = 1;
           }
-          Sample(data,cell,outer,0,dependencies,values,errors,data.domainVolume/2);
+          SurfaceOuterContext context;
+          context.data = &data;
+          context.cell = &cell;
+          context.outer = outer;
+          Sample(context,0,dependencies,values,errors,data.domainVolume/2);
           const std::vector<long double> source = values;
           const std::vector<long double> sourceError = errors;
           for(unsigned n = 0; n < data.powers.size(); ++n) {
             unsigned powers[3] = {data.powers[n][0],data.powers[n][1],data.powers[n][2]};
-            const long double factor = IntegralPower(0,1,powers[outer]);
+            const long double factor = 1.0L/(powers[outer]+1U);
             powers[outer] = 0;
             const unsigned index = HexMomentIndex(powers[0],powers[1],powers[2]);
             for(unsigned pair = 0; pair < 2; ++pair) {
@@ -490,7 +453,6 @@ public:
     cell.shared = shared;
     cell.tetrahedron = tetrahedron;
     cell.wedge = data.wedge;
-    cell.vertices = tetrahedron ? std::vector<std::array<long double,3>>{{0,0,0},{1,0,0},{0,1,0},{0,0,1}} : (data.wedge ? std::vector<std::array<long double,3>>{{0,0,0},{1,1,1}} : std::vector<std::array<long double,3>>{{0,0,0},{1,1,1}});
     values.assign(2U*count,0.0L);
     errors.assign(2U*count,0.0L);
     long double norm = 0.0L;
@@ -504,7 +466,7 @@ public:
     const long double absoluteH = data.absoluteH;
     const long double absoluteD = data.absoluteD;
     const long double relative = data.relative;
-    data.domainVolume = Volume(cell);
+    data.domainVolume = cell.tetrahedron ? 1.0L/6 : (cell.wedge ? 0.5L : 1.0L);
     data.requested.assign(2U*count,1);
     if(!data.computePositive) std::fill(data.requested.begin(),data.requested.begin()+count,0);
     if(!data.computeDelta) std::fill(data.requested.begin()+count,data.requested.end(),0);

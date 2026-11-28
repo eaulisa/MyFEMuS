@@ -12,18 +12,25 @@ class FixedHexSurfaceQuadrature {
     return rule;
   }
 
-  static void VolumeInterval(long double a, long double b, long double phase, unsigned axis, const std::array<std::array<long double,3>,3>& gradient, std::vector<long double>& moments) {
-    static const LineIntegration::FullStripRule rule = BuildRule(64);
+  template<unsigned degree> static long double VolumeShare(const std::array<std::array<long double,3>,3>& gradient, unsigned axis, long double t) {
+    std::array<long double,3> squared;
+    for(unsigned d = 0; d < 3; ++d) {
+      const long double g = degree == 0 ? gradient[d][0] : (degree == 1 ? gradient[d][0]+t*gradient[d][1] : gradient[d][0]+t*(gradient[d][1]+t*gradient[d][2]));
+      squared[d] = g*g;
+    }
+    const long double sum = squared[0]+squared[1]+squared[2];
+    return sum > 0 ? squared[axis]/sum : 1.0L/3;
+  }
+
+  static const LineIntegration::FullStripRule& VolumeRule() { static const LineIntegration::FullStripRule rule = BuildRule(64); return rule; }
+
+  template<unsigned degree> static void VolumeInterval(long double a, long double b, long double phase, unsigned axis, const std::array<std::array<long double,3>,3>& gradient, std::vector<long double>& moments) {
+    const LineIntegration::FullStripRule& rule = VolumeRule();
     const long double length = b-a, width = phase*length;
+    const long double constant = degree == 0 ? VolumeShare<0>(gradient,axis,0) : 0;
     for(unsigned j = 0; j < rule.points.size(); ++j) {
       const long double t = a+length*rule.points[j];
-      std::array<long double,3> squared;
-      for(unsigned d = 0; d < 3; ++d) {
-        const long double g = gradient[d][0]+t*(gradient[d][1]+t*gradient[d][2]);
-        squared[d] = g*g;
-      }
-      const long double sum = squared[0]+squared[1]+squared[2];
-      long double weight = (width*rule.weights[j])*(sum > 0 ? squared[axis]/sum : 1.0L/3);
+      long double weight = (width*rule.weights[j])*(degree == 0 ? constant : VolumeShare<degree>(gradient,axis,t));
       for(long double& moment : moments) { moment += weight; weight *= t; }
     }
   }
@@ -35,7 +42,7 @@ class FixedHexSurfaceQuadrature {
       metric.gradient[component] = row[0]*gradient[0]+row[1]*gradient[1]+row[2]*gradient[2];
     }
     metric.norm = std::hypot(std::hypot(metric.gradient[0],metric.gradient[1]),metric.gradient[2]);
-    if(!(metric.norm > 0) || !std::isfinite(metric.norm)) throw std::domain_error("A local fiber has no regular surface metric.");
+    metric.CheckRegular();
     return metric;
   }
 
@@ -45,15 +52,24 @@ class FixedHexSurfaceQuadrature {
     if(cut.identicallyZero) { cut.positiveIntervalCount = 1; cut.positiveIntervals[0] = {0,1}; }
     if((!computeVolume || cut.positiveIntervalCount == 0) && cut.rootCount == 0) return false;
     std::fill(line.begin(),line.end(),std::array<long double,blocks>{});
-    if(computeVolume && cut.positiveIntervalCount) {
-      std::array<std::array<long double,3>,3> gradient;
+    std::array<std::array<long double,3>,3> fiberGradient;
+    const bool haveVolume = computeVolume && cut.positiveIntervalCount != 0;
+    if(haveVolume) {
       for(unsigned d = 0; d < 3; ++d) for(unsigned k = 0; k < 3; ++k) {
         const unsigned start = localAxis == 0 ? 3*k : k, stride = localAxis == 0 ? 1 : 3;
         const long double* p = plane[d]+start;
-        gradient[d][k] = p[0]+transverse*(p[stride]+transverse*p[2*stride]);
+        fiberGradient[d][k] = p[0]+transverse*(p[stride]+transverse*p[2*stride]);
       }
       std::fill(volume.begin(),volume.end(),0.0L);
-      for(unsigned i = 0; i < cut.positiveIntervalCount; ++i) VolumeInterval(cut.positiveIntervals[i][0],cut.positiveIntervals[i][1],cut.identicallyZero ? 0.5L : 1.0L,axis,gradient,volume);
+      const bool quadratic = fiberGradient[0][2] != 0 || fiberGradient[1][2] != 0 || fiberGradient[2][2] != 0;
+      const bool linear = fiberGradient[0][1] != 0 || fiberGradient[1][1] != 0 || fiberGradient[2][1] != 0;
+      const long double phase = cut.identicallyZero ? 0.5L : 1.0L;
+      for(unsigned i = 0; i < cut.positiveIntervalCount; ++i) {
+        const std::array<long double,2>& interval = cut.positiveIntervals[i];
+        if(quadratic) VolumeInterval<2>(interval[0],interval[1],phase,axis,fiberGradient,volume);
+        else if(linear) VolumeInterval<1>(interval[0],interval[1],phase,axis,fiberGradient,volume);
+        else VolumeInterval<0>(interval[0],interval[1],phase,axis,fiberGradient,volume);
+      }
       work.volumePoints += 64U*cut.positiveIntervalCount;
       for(unsigned k = 0; k < line.size(); ++k) line[k][0] = volume[k];
     }
@@ -63,7 +79,8 @@ class FixedHexSurfaceQuadrature {
       if(root.multiplicity != 1 || root.derivative == 0) continue;
       point[localAxis] = root.coordinate;
       std::array<long double,3> gradient;
-      slice.field.GetRootGradient(point,gradient);
+      if(haveVolume && localAxis == 0) for(unsigned d = 0; d < 3; ++d) gradient[d] = fiberGradient[d][0]+root.coordinate*(fiberGradient[d][1]+root.coordinate*fiberGradient[d][2]);
+      else slice.field.GetRootGradient(point,gradient);
       const PhysicalSurfaceMetric metric = constantCofactor ? AffineMetric(*constantCofactor,gradient) : slice.plane.EvaluateMetric(localAxis == 0 ? 2U : 1U,transverse,root.coordinate);
       gradient[axis] = root.derivative;
       const long double squared = gradient[0]*gradient[0]+gradient[1]*gradient[1]+gradient[2]*gradient[2];

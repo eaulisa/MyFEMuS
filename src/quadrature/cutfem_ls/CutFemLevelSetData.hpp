@@ -572,12 +572,14 @@ class CutFemLevelSetData {
     long double GetLineSurfaceData(const LineRoot& root, std::array<long double,3>& rootGradient) const {
       const long double inverseDerivative = GetLineDeltaFactor(root);
       rootGradient.fill(0);
-      for(unsigned axis = 0; axis < _rootDimension; ++axis) rootGradient[axis] = EvaluateQuadratic(GetRootDerivative(axis).data(),1,root.coordinate);
       unsigned selected = 0;
       for(unsigned axis = 1; axis < _rootDimension; ++axis) if(std::abs(_rootMap[axis][0]) > std::abs(_rootMap[selected][0])) selected = axis;
       if(_rootMap[selected][0] == 0) throw std::domain_error("A collapsed line chart has no surface density.");
       long double remainder = root.derivative;
-      for(unsigned axis = 0; axis < _rootDimension; ++axis) if(axis != selected) remainder -= _rootMap[axis][0]*rootGradient[axis];
+      for(unsigned axis = 0; axis < _rootDimension; ++axis) if(axis != selected) {
+        rootGradient[axis] = EvaluateQuadratic(GetRootDerivative(axis).data(),1,root.coordinate);
+        remainder -= _rootMap[axis][0]*rootGradient[axis];
+      }
       rootGradient[selected] = remainder/_rootMap[selected][0];
       return inverseDerivative;
     }

@@ -15,3 +15,5 @@ Run `MultiPhase_ex47 --benchmark-nodal-families` for the planar, curved-formula 
 The three capped replays use `--benchmark-capped-hex-elements` with the same fixtures, report the work and forecast on the preferred axis, and time level-set preparation through the final fitted weights. An over-budget forecast switches directly to the fixed rule. The fixed approximation sums three 128 × 128 Gauss sweeps and uses 64 interior Gauss points per positive interval for volume. The fixed-rule regression compares its errors against the standalone three-sweep calculation in `hex_fixed_degree5_errors.txt`. Each row lists the element ID followed by the worst volume, tangential and signed-normal errors for HEX8, HEX20 and HEX27, in that order.
 
 The previous primitive-interface suite remains in `old/` alongside the implementation archived under `src/quadrature/cutfem_ls/old/`.
+
+Use `--test-fixed-hex-elements` with the same fixtures to exercise the zero-budget path and `--benchmark-curved-nodal-families` to time all 17 families on the distorted mapping.
