@@ -397,7 +397,7 @@ private:
   }
 
   static void CurveSample(EndpointCurveContext& context, const OuterIntervalPoint& point, const std::vector<unsigned char>& active, std::vector<long double>& values, std::vector<long double>& errors, long double absoluteH, long double absoluteD, long double relative) {
-    HexAdaptiveBudget::Charge();
+    SpatialAdaptiveBudget::Charge();
     ++*context.evaluations;
     Sample(*context.data,context.interval,context.degree,point,active,values,context.samples);
     errors.clear();

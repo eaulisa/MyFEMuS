@@ -175,7 +175,7 @@ long double SectionPrimitive(unsigned power, unsigned taper, long double t) {
   return integral;
 }
 
-void CheckAxisCut(GeomElType shape, FEOrder family, const femus::basis& basis, CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad>& rule, unsigned axis, unsigned cut) {
+void CheckAxisCut(GeomElType shape, FEOrder family, const femus::basis& basis, CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad>& rule, unsigned axis, unsigned cut, bool checkDelta = true) {
   const unsigned dim = Dimension(shape), q = rule.GetCutFEMQuadratureOrder(), simplex = shape == TET ? 3 : (shape == WEDGE || shape == TRI ? 2 : 0);
   const unsigned measure = 1U<<(dim-simplex);
   std::vector<double> nodal(CutFemLevelSetData::NodalCount(shape,family));
@@ -189,9 +189,11 @@ void CheckAxisCut(GeomElType shape, FEOrder family, const femus::basis& basis, C
   const unsigned long long warnings = FELevelSetMoments::QuadratureWarningCount();
   std::vector<double> positive, surface;
   std::vector<long double> h, delta;
-  try { rule.GetWeightsFromNodalValues(nodal,positive,surface,1e-9,1e-9); }
-  catch(const std::exception& error) { throw std::runtime_error(std::string("volume and delta: ")+error.what()); }
-  rule.GetLastIntegratedMoments(h,delta);
+  if(checkDelta) {
+    try { rule.GetWeightsFromNodalValues(nodal,positive,surface,1e-9,1e-9); }
+    catch(const std::exception& error) { throw std::runtime_error(std::string("volume and delta: ")+error.what()); }
+    rule.GetLastIntegratedMoments(h,delta);
+  }
   std::vector<std::vector<double>> fitted;
   try { Weights(rule,nodal,coordinates,fitted); }
   catch(const std::exception& error) { throw std::runtime_error(std::string("physical weights: ")+error.what()); }
@@ -205,8 +207,8 @@ void CheckAxisCut(GeomElType shape, FEOrder family, const femus::basis& basis, C
     const long double first = factor*std::pow(left,power[axis])*std::pow(1-left,taper), second = cut == 2 ? factor*std::pow(right,power[axis])*std::pow(1-right,taper) : 0;
     const long double slope = cut == 2 ? right-left : 1, volume = cut == 0 ? full-low : (cut == 1 ? low : full-high+low);
     const unsigned row = FELevelSetMoments::UnitMomentIndex(dim,i,j,k);
-    CheckNear(h[row],volume,1e-9L,"analytic cut volume");
-    CheckNear(delta[row],(first+second)/slope,1e-9L,"analytic cut delta");
+    if(checkDelta) CheckNear(h[row],volume,1e-9L,"analytic cut volume");
+    if(checkDelta) CheckNear(delta[row],(first+second)/slope,1e-9L,"analytic cut delta");
     std::array<long double,5> reconstructed = {};
     for(unsigned gp = 0; gp < rule.GetGaussQuadraturePointNumber(); ++gp) {
       long double weight = rule.GetGaussWeightPointer()[gp]/measure;
@@ -401,6 +403,159 @@ void CheckFixedDistortedHex(const femus::basis& basis, CutFemWeight_LS<double,bo
   }
 }
 
+// The root of z - U h + A z (U-z) stays inside every vertical fiber over the unit triangle.
+void GraphParameters(GeomElType shape, FEOrder family, long double x, long double y, long double& upper, long double& h, long double& a, long double& ax, long double& ay) {
+  const bool tet = shape == TET;
+  upper = tet ? 1-x-y : 1;
+  h = tet ? 0.375L : 0.375L+x/8-y/16;
+  a = family == FIRST ? 0 : 0.25L;
+  ax = ay = 0;
+  if(family == SECOND) {
+    a += 2*x*y*(tet ? 1 : 1-x-y);
+    ax = 2*y*(tet ? 1 : 1-2*x-y);
+    ay = 2*x*(tet ? 1 : 1-x-2*y);
+  }
+}
+
+std::vector<std::array<long double,5>> GraphReference(GeomElType shape, FEOrder family, unsigned degree, long double distortion) {
+  std::vector<std::array<long double,5>> moments((degree+1)*(degree+2)*(degree+3)/6);
+  std::vector<long double> nodes, gauss;
+  FELevelSetMoments::LineIntegration::GaussRule(36,nodes,gauss);
+  const bool tet = shape == TET;
+  for(unsigned i = 0; i < nodes.size(); ++i) for(unsigned j = 0; j < nodes.size(); ++j) {
+    const long double x = nodes[i], y = (1-x)*nodes[j], weight = (1-x)*gauss[i]*gauss[j];
+    long double upper,h,a,ax,ay;
+    GraphParameters(shape,family,x,y,upper,h,a,ax,ay);
+    const long double b = 1+a*upper, gz = std::sqrt(b*b-4*a*upper*h), z = 2*upper*h/(b+gz);
+    const long double gx = (tet ? h-a*z : -upper/8)+ax*z*(upper-z), gy = (tet ? h-a*z : upper/16)+ay*z*(upper-z);
+    const std::array<long double,3> v = {(1+distortion*z)*gx-gy,2*gx,2*gz-2*(2+distortion*y)*gx};
+    const long double surface = weight/(gz*std::hypot(std::hypot(v[0],v[1]),v[2]));
+    for(unsigned m = 0; m <= degree; ++m) for(unsigned n = 0; n <= degree-m; ++n) {
+      const long double base = std::pow(x,m)*std::pow(y,n);
+      long double power = 1, top = upper;
+      for(unsigned k = 0; k <= degree-m-n; ++k) {
+        std::array<long double,5>& moment = moments[FELevelSetMoments::UnitMomentIndex(3,m,n,k)];
+        moment[0] += base*weight*(top-power*z)/(k+1);
+        moment[1] += base*power*surface*(tet ? 1 : 2);
+        for(unsigned d = 0; d < 3; ++d) moment[d+2] += base*power*surface*v[d];
+        power *= z;
+        top *= upper;
+      }
+    }
+  }
+  return moments;
+}
+
+std::array<long double,5> GraphErrors(const CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad>& rule, GeomElType shape, const std::vector<std::vector<double>>& weights, const std::vector<std::array<long double,5>>& reference) {
+  const unsigned degree = rule.GetCutFEMQuadratureOrder();
+  std::array<long double,5> worst = {};
+  for(unsigned i = 0; i <= degree; ++i) for(unsigned j = 0; j <= degree-i; ++j) for(unsigned k = 0; k <= degree-i-j; ++k) {
+    std::array<long double,5> actual = {};
+    for(unsigned g = 0; g < rule.GetGaussQuadraturePointNumber(); ++g) {
+      const long double z = shape == TET ? rule.GetGaussCoordinatePointer(2)[g] : (rule.GetGaussCoordinatePointer(2)[g]+1)/2;
+      const long double basis = rule.GetGaussWeightPointer()[g]*std::pow(static_cast<long double>(rule.GetGaussCoordinatePointer(0)[g]),i)*std::pow(static_cast<long double>(rule.GetGaussCoordinatePointer(1)[g]),j)*std::pow(z,k)/(shape == TET ? 1 : 2);
+      for(unsigned d = 0; d < 5; ++d) actual[d] += basis*weights[d][g];
+    }
+    const std::array<long double,5>& expected = reference[FELevelSetMoments::UnitMomentIndex(3,i,j,k)];
+    for(unsigned d = 0; d < 5; ++d) worst[d] = std::max(worst[d],std::abs(actual[d]-expected[d])/(d == 0 ? 1 : 1+std::abs(expected[d])));
+  }
+  return worst;
+}
+
+void CheckBoundedGraph(GeomElType shape, FEOrder family, const femus::basis& basis, CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad>& rule, bool distorted, bool benchmark) {
+  const std::vector<std::array<long double,3>>& nodes = CutFemLevelSetData::GetUnitReferenceNodes(shape);
+  std::vector<double> cut(basis._nc);
+  std::vector<std::vector<double>> coordinates(3,std::vector<double>(nodes.size())), weights;
+  const long double distortion = distorted ? 0.5L : 0;
+  for(unsigned n = 0; n < nodes.size(); ++n) {
+    const long double x = nodes[n][0], y = nodes[n][1], z = nodes[n][2];
+    coordinates[0][n] = -2*y;
+    coordinates[1][n] = x+y+2*z+distortion*y*z;
+    coordinates[2][n] = z;
+    if(n >= cut.size()) continue;
+    long double upper,h,a,ax,ay;
+    GraphParameters(shape,family,x,y,upper,h,a,ax,ay);
+    cut[n] = z-upper*h+a*z*(upper-z);
+  }
+  const std::vector<std::array<long double,5>> reference = GraphReference(shape,family,rule.GetCutFEMQuadratureOrder(),distortion);
+  for(unsigned budget : {0U,200U,50000U}) {
+    rule.SetSpatialFallback(true,budget);
+    const auto start = std::chrono::steady_clock::now();
+    Weights(rule,cut,coordinates,weights,1e-8);
+    const double ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+    const FELevelSetMoments::SpatialFallbackWork work = rule.GetLastSpatialFallbackWork();
+    const std::array<long double,5> errors = GraphErrors(rule,shape,weights,reference);
+    if(benchmark) {
+      std::cout << (shape == TET ? "TET" : "WEDGE") << cut.size() << ' ' << (distorted ? "distorted" : "affine") << ' ' << budget << ' ' << work.axis << ' ' << work.evaluations << ' ' << work.projectedWork << ' ' << work.fixedFibers << ' ' << work.volumePoints << ' ' << ms;
+      for(long double error : errors) std::cout << ' ' << error;
+      std::cout << '\n';
+    }
+    Check(work.evaluations <= budget && (work.fixedFibers == 49152 || work.fixedFibers == 0),"spatial fallback respects the adaptive and fixed budgets");
+    if(budget == 0) Check(work.usedFixedRule && work.fixedFibers == 49152,"the boundary-crossing graph exercises the fixed rule");
+    if(budget == 200 && family == FIRST && !distorted) Check(work.usedFixedRule && work.evaluations < budget && work.projectedWork > budget,"the slice forecast switches before the adaptive cap is exhausted");
+    for(long double error : errors) Check(error <= 1e-8L,"spatial graph moment versus independent vertical integration");
+    std::vector<double> volume,tangent;
+    rule.GetTangentialSurfaceWeightsFromLevelSetData(CutFemLevelSetData(shape,cut),coordinates,volume,tangent,1e-8,1e-8);
+    Check(volume == weights[0] && tangent == weights[1] && rule.GetLastSpatialFallbackWork().fixedFibers == 0,"two-weight call reuses completed spatial moments");
+    if(budget == 0 && distorted && !benchmark) {
+      rule.ClearCache();
+      rule.GetTangentialSurfaceWeightsFromNodalGeometry(cut,coordinates,volume,tangent,1e-8,1e-8);
+      Check(volume == weights[0] && tangent == weights[1] && rule.GetLastSpatialFallbackWork().fixedFibers == 49152,"a fresh two-weight fallback matches the five-weight call");
+      std::vector<std::vector<double>> normals;
+      rule.GetNormalSurfaceWeightsFromNodalGeometry(cut,coordinates,volume,normals,1e-8,1e-8);
+      Check(volume == weights[0] && std::equal(normals.begin(),normals.end(),weights.begin()+2) && rule.GetLastSpatialFallbackWork().volumePoints == 0,"adding fixed spatial normals retains the completed volume");
+    }
+  }
+}
+
+void CheckFixedSpatialBoundary(GeomElType shape, const femus::basis& basis, CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad>& rule) {
+  const std::vector<std::array<long double,3>>& points = CutFemLevelSetData::GetUnitReferenceNodes(shape);
+  std::vector<std::vector<double>> coordinates(3,std::vector<double>(basis._nc)), normals, cachedNormals;
+  std::vector<double> cut(basis._nc),volume,tangent,cachedVolume;
+  for(unsigned n = 0; n < cut.size(); ++n) {
+    for(unsigned d = 0; d < 3; ++d) coordinates[d][n] = points[n][d];
+    const long double value = 1-points[n][0]-points[n][1]-(shape == TET ? points[n][2] : 0);
+    cut[n] = std::abs(value) < 1e-17L ? 0 : value;
+  }
+  const CutFemLevelSetData field(shape,cut);
+  rule.SetSpatialFallback(true,7);
+  rule.GetNormalSurfaceWeightsFromLevelSetData(field,coordinates,volume,normals,1e-8,1e-8);
+  const FELevelSetMoments::SpatialFallbackWork work = rule.GetLastSpatialFallbackWork();
+  Check(work.usedFixedRule && work.evaluations <= 7 && work.fixedFibers == 49152,"bounded normal call falls directly back on a face cut");
+  rule.GetTangentialAndNormalSurfaceWeightsFromNodalGeometry(cut,coordinates,cachedVolume,tangent,cachedNormals,1e-8,1e-8);
+  Check(cachedVolume == volume && cachedNormals == normals && rule.GetLastSpatialFallbackWork().volumePoints == 0,"adding fixed spatial weights reuses volume and signed normals");
+  const bool tet = shape == TET;
+  const long double normal = (tet ? 0.25L : 0.5L)/std::sqrt(tet ? 3.0L : 2.0L);
+  const std::array<long double,5> expected = {tet ? 1.0L/6 : 0.5L,(tet ? 1 : 2)*normal,-normal,-normal,tet ? -normal : 0};
+  for(unsigned d = 0; d < 5; ++d) {
+    const std::vector<double>& weights = d == 0 ? volume : (d == 1 ? tangent : normals[d-2]);
+    long double value = 0;
+    for(unsigned g = 0; g < weights.size(); ++g) value += rule.GetGaussWeightPointer()[g]*weights[g]/(tet ? 1 : 2);
+    CheckNear(value,expected[d],1e-12L,"half surface measure on the sloping simplex face");
+  }
+}
+
+void CheckClosedSpatialCut(GeomElType shape, const femus::basis& basis, CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad>& rule) {
+  const std::vector<std::array<long double,3>>& points = CutFemLevelSetData::GetUnitReferenceNodes(shape);
+  std::vector<std::vector<double>> coordinates(3,std::vector<double>(basis._nc)), weights;
+  std::vector<double> cut(basis._nc);
+  const long double radius = 3.0L/128, pi = std::acos(-1.0L), volume = 4*pi*radius*radius*radius/3;
+  for(unsigned n = 0; n < cut.size(); ++n) {
+    long double value = radius*radius;
+    for(unsigned d = 0; d < 3; ++d) { coordinates[d][n] = points[n][d]; value -= (points[n][d]-0.25L)*(points[n][d]-0.25L); }
+    cut[n] = value;
+  }
+  rule.SetSpatialFallback(true,0);
+  Weights(rule,cut,coordinates,weights,1e-8);
+  Check(rule.GetLastSpatialFallbackWork().fixedFibers == 49152,"the enclosed component exercises all three fixed sweeps");
+  for(unsigned d = 0; d < 5; ++d) {
+    long double value = 0;
+    for(unsigned g = 0; g < weights[d].size(); ++g) value += rule.GetGaussWeightPointer()[g]*weights[d][g]/(shape == TET ? 1 : 2);
+    const long double expected = d == 0 ? volume : (d == 1 ? pi*(shape == TET ? 1 : 2) : 0);
+    CheckNear(value,expected,d == 0 ? 0.001L*volume : 1e-9L,"enclosed sphere against exact volume and surface moments");
+  }
+}
+
 }
 
 void TestFixedHexPolicy(unsigned nodes) {
@@ -433,6 +588,26 @@ void TestFixedHexPolicy(unsigned nodes) {
   rule.SetHexFallback(false);
   rule.GetTangentialSurfaceWeightsFromLevelSetData(field,geometry,otherVolume,otherTangent,1e-8,1e-8);
   Check(!rule.GetLastHexFallbackWork().usedFixedRule && rule.GetLastHexFallbackWork().fixedFibers == 0,"disabling the fallback clears fixed weights");
+}
+
+void TestSpatialFallback(GeomElType shape, bool benchmark) {
+  CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad> rule(shape,5,"legendre");
+  if(benchmark) std::cout << "family map budget axis adaptive forecast fibers volume_points ms volume tangential nx ny nz\n";
+  for(FEOrder family : {FIRST,SERENDIPITY,SECOND}) {
+    const std::unique_ptr<femus::basis> basis = MakeBasis(shape,family);
+    for(bool distorted : {false,true}) CheckBoundedGraph(shape,family,*basis,rule,distorted,benchmark);
+    if(benchmark) continue;
+    CheckFixedSpatialBoundary(shape,*basis,rule);
+    if(family != FIRST) CheckClosedSpatialCut(shape,*basis,rule);
+    rule.SetSpatialFallback(true,0);
+    for(unsigned axis = 0; axis < 3; ++axis) for(unsigned cut = 0; cut < (family == FIRST ? 2U : 3U); ++cut) CheckAxisCut(shape,family,*basis,rule,axis,cut,false);
+    std::vector<std::vector<double>> weights;
+    const std::vector<std::vector<double>> coordinates = Coordinates(shape,family,*basis,false);
+    for(double sign : {-1.,1.}) {
+      Weights(rule,std::vector<double>(basis->_nc,sign),coordinates,weights,1e-8);
+      Check(!rule.GetLastSpatialFallbackWork().usedFixedRule && rule.GetLastSpatialFallbackWork().evaluations == 0,"certified spatial phases bypass both quadratures");
+    }
+  }
 }
 
 void TestAxisCuts() {

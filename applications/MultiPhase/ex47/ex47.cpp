@@ -2570,6 +2570,8 @@ void TestReviewedWeightState() {
 
 void TestHexElements(const std::string& path, unsigned nodes, const std::string& moments, bool benchmark, int budget);
 void TestAxisCuts();
+void TestSpatialFallback(GeomElType shape, bool benchmark);
+void ReplaySpatialFallback(GeomElType shape, const std::string& path, bool benchmark);
 void TestNodalFamilies(bool benchmark, bool curvedMaps);
 
 int main(int argc, char** argv) {
@@ -2581,6 +2583,9 @@ int main(int argc, char** argv) {
     bool dataBenchmark = false;
     bool algebraBenchmark = false;
     bool familyTests = false, familyBenchmark = false, curvedMaps = false;
+    GeomElType fallbackTest = LINE;
+    bool fallbackBenchmark = false;
+    std::string spatialFixture;
     bool weightTests = false;
     bool weightBenchmark = false;
     std::string hex27Fixture, hexMoments;
@@ -2604,6 +2609,13 @@ int main(int argc, char** argv) {
       else if(option == "--benchmark-surface") surfaceBenchmark = true;
       else if(option == "--benchmark-data") dataBenchmark = true;
       else if(option == "--benchmark-algebra") algebraBenchmark = true;
+      else if((option == "--test-spatial-fallback" || option == "--benchmark-spatial-fallback") && i+1 < argc) {
+        const std::string shape(argv[++i]);
+        if(shape != "tet" && shape != "wedge") throw std::invalid_argument("Spatial fallback tests require tet or wedge.");
+        fallbackTest = shape == "tet" ? TET : WEDGE;
+        fallbackBenchmark = option == "--benchmark-spatial-fallback";
+        if(i+1 < argc && argv[i+1][0] != '-') spatialFixture = argv[++i];
+      }
       else if(option == "--test-axis-cuts") axisTests = true;
       else if(option == "--benchmark-hex-elements" && i+1 < argc) { hex27Fixture = argv[++i]; hexBenchmark = true; }
       else if(option == "--benchmark-capped-hex-elements" && i+1 < argc) { hex27Fixture = argv[++i]; hexBudget = 50000; }
@@ -2623,11 +2635,12 @@ int main(int argc, char** argv) {
       else if(option == "--benchmark-weights") weightBenchmark = true;
       else if(option == "--weight-dimension" && i+1 < argc) { const std::string value = argv[++i]; if(value.empty() || value.find_first_not_of("0123456789") != std::string::npos) throw std::invalid_argument("Invalid weight-test dimension."); weightDimension = static_cast<unsigned>(std::stoul(value)); if(weightDimension < 1 || weightDimension > 3) throw std::invalid_argument("Weight-test dimension must be one, two, or three."); }
       else if(option == "--help") {
-        std::cout << "MultiPhase_ex47 [--cases N] [--points N] [--benchmark] [--benchmark-quadrature] [--benchmark-surface] [--benchmark-data] [--benchmark-algebra] [--test-weights] [--test-nodal-families] [--test-axis-cuts] [--benchmark-hex-elements FILE] [--benchmark-capped-hex-elements FILE] [--test-fixed-hex-elements FILE] [--benchmark-nodal-families|--benchmark-curved-nodal-families] [--data-family linear|serendipity] [--test-hex27-elements FILE [--hex8-moments FILE|--hex20-moments FILE]] [--benchmark-weights] [--weight-dimension 1|2|3]\n";
+        std::cout << "MultiPhase_ex47 [--cases N] [--points N] [--benchmark] [--benchmark-quadrature] [--benchmark-surface] [--benchmark-data] [--benchmark-algebra] [--test-weights] [--test-nodal-families] [--test-axis-cuts] [--test-spatial-fallback|--benchmark-spatial-fallback tet|wedge [HEX27-file]] [--benchmark-hex-elements FILE] [--benchmark-capped-hex-elements FILE] [--test-fixed-hex-elements FILE] [--benchmark-nodal-families|--benchmark-curved-nodal-families] [--data-family linear|serendipity] [--test-hex27-elements FILE [--hex8-moments FILE|--hex20-moments FILE]] [--benchmark-weights] [--weight-dimension 1|2|3]\n";
         return 0;
       }
       else throw std::invalid_argument("Unknown or incomplete argument: " + option);
     }
+    if(fallbackTest != LINE) { if(spatialFixture.empty()) TestSpatialFallback(fallbackTest,fallbackBenchmark); else ReplaySpatialFallback(fallbackTest,spatialFixture,fallbackBenchmark); return 0; }
     if(axisTests) { TestAxisCuts(); return 0; }
     if(familyTests || familyBenchmark) { TestNodalFamilies(familyBenchmark,curvedMaps); return 0; }
     if(!hexMoments.empty() && hex27Fixture.empty()) throw std::invalid_argument("Reduced HEX references require the recorded HEX27 fixture.");

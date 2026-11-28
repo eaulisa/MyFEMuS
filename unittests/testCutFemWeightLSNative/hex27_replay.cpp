@@ -16,6 +16,8 @@ std::vector<double> EnrichHexCut(const std::vector<double>& nodal);
 
 namespace {
 
+const std::array<unsigned,49> recordedElements = {{7325,7691,23611,62600,62639,62641,62648,62749,62928,62932,63591,63641,63797,63950,63955,63957,64113,64118,67379,67540,67750,67908,68935,69421,69428,69490,69491,69612,12972,74158,0,27972,1742,70762,6355,40139,43686,5091,17138,66965,1743,6356,17139,40140,1744,12984,27976,6357,74161}};
+
 std::vector<std::vector<long double>> Hex27MomentRows(const CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad>& rule) {
   std::vector<std::vector<long double>> rows(56,std::vector<long double>(rule.GetGaussQuadraturePointNumber()));
   for(unsigned gp = 0; gp < rule.GetGaussQuadraturePointNumber(); ++gp) {
@@ -39,6 +41,15 @@ void ReadHexHeader(std::istream& input, unsigned nodes, unsigned element) {
 
 void ReadHexMoments(std::istream& input, std::vector<std::array<long double,5>>& moments, unsigned element) {
   for(std::array<long double,5>& row : moments) for(long double& value : row) if(!(input >> value) || !std::isfinite(value)) throw std::runtime_error("Invalid reference moment for element "+std::to_string(element));
+}
+
+
+void ReadRecordedHex(std::istream& input, unsigned element, std::vector<double>& psi, std::vector<std::vector<double>>& coordinates, std::vector<std::array<long double,5>>& expected) {
+  ReadHexHeader(input,27,element);
+  for(unsigned n = 0; n < 27; ++n) if(!(input >> psi[n] >> coordinates[0][n] >> coordinates[1][n] >> coordinates[2][n])) throw std::runtime_error("Invalid nodes for element "+std::to_string(element));
+  std::string label;
+  if(!(input >> label) || label != "MOMENTS") throw std::runtime_error("Missing moment references for element "+std::to_string(element));
+  ReadHexMoments(input,expected,element);
 }
 
 void TimeHexCall(unsigned element, unsigned nodes, const std::vector<double>& field, const std::vector<std::vector<double>>& coordinates, bool combined) {
@@ -101,7 +112,6 @@ bool MeasureCappedHex(CutFemWeight_LS<double,boost::multiprecision::cpp_bin_floa
 
 void TestHexElements(const std::string& path, unsigned nodes, const std::string& moments, bool benchmark, int budget) {
   const bool capped = budget >= 0;
-  const std::array<unsigned,49> elements = {{7325,7691,23611,62600,62639,62641,62648,62749,62928,62932,63591,63641,63797,63950,63955,63957,64113,64118,67379,67540,67750,67908,68935,69421,69428,69490,69491,69612,12972,74158,0,27972,1742,70762,6355,40139,43686,5091,17138,66965,1743,6356,17139,40140,1744,12984,27976,6357,74161}};
   const std::array<const char*,5> names = {{"volume","tangential","nx","ny","nz"}};
   std::ifstream input(path), reduced(moments), fixedReference;
   if(capped) fixedReference.open(path.substr(0,path.find_last_of("/\\")+1)+"hex_fixed_degree5_errors.txt");
@@ -113,15 +123,11 @@ void TestHexElements(const std::string& path, unsigned nodes, const std::string&
   unsigned failed = 0, warningCases = 0, momentFailures = 0, relativeTangentialFailures = 0, differentWeights = 0;
   unsigned fixedCalls = 0;
   bool earlyDirectFallback = false;
-  for(unsigned element : elements) {
-    ReadHexHeader(input,27,element);
+  for(unsigned element : recordedElements) {
     std::vector<double> psi(27), volume, tangential, twoVolume, twoTangential;
     std::vector<std::vector<double>> coordinates(3,std::vector<double>(27)), normals;
-    for(unsigned n = 0; n < 27; ++n) if(!(input >> psi[n] >> coordinates[0][n] >> coordinates[1][n] >> coordinates[2][n])) throw std::runtime_error("Invalid nodes for element "+std::to_string(element));
-    std::string label;
-    if(!(input >> label) || label != "MOMENTS") throw std::runtime_error("Missing moment references for element "+std::to_string(element));
     std::vector<std::array<long double,5>> expected(rows.size());
-    ReadHexMoments(input,expected,element);
+    ReadRecordedHex(input,element,psi,coordinates,expected);
     if(benchmark) {
       for(unsigned count : {8U,20U,27U}) {
         const std::vector<double> cut(psi.begin(),psi.begin()+count);
@@ -186,8 +192,49 @@ void TestHexElements(const std::string& path, unsigned nodes, const std::string&
   std::string extra;
   if((input >> extra) || (nodes != 27 && (reduced >> extra)) || (capped && (fixedReference >> extra))) throw std::runtime_error("Unexpected data after the recorded HEX elements.");
   if(budget > 0) TestFixedHexPolicy(nodes);
-  if(budget > 0 && (fixedCalls == 0 || fixedCalls == 2*elements.size() || !earlyDirectFallback)) throw std::runtime_error("Bounded HEX replay must exercise adaptive success and an early direct fallback.");
+  if(budget > 0 && (fixedCalls == 0 || fixedCalls == 2*recordedElements.size() || !earlyDirectFallback)) throw std::runtime_error("Bounded HEX replay must exercise adaptive success and an early direct fallback.");
   if(benchmark || capped) return;
-  std::cout << "HEX" << nodes << " checked " << elements.size() << " elements, " << elements.size()*rows.size()*7 << " fitted moments, " << warningCases << " elements with warnings, " << momentFailures << " above mixed tolerance, " << relativeTangentialFailures << " above relative tangential tolerance, " << differentWeights << " with differing shared weights.\n";
+  std::cout << "HEX" << nodes << " checked " << recordedElements.size() << " elements, " << recordedElements.size()*rows.size()*7 << " fitted moments, " << warningCases << " elements with warnings, " << momentFailures << " above mixed tolerance, " << relativeTangentialFailures << " above relative tangential tolerance, " << differentWeights << " with differing shared weights.\n";
   if(failed) throw std::runtime_error(std::to_string(failed)+" recorded HEX"+std::to_string(nodes)+" elements failed.");
+}
+
+void ReplaySpatialFallback(GeomElType shape, const std::string& path, bool benchmark) {
+  std::ifstream input(path);
+  if(!input) throw std::runtime_error("Cannot open the spatial replay fixture.");
+  const std::vector<std::array<long double,3>>& points = CutFemLevelSetData::GetUnitReferenceNodes(shape);
+  std::vector<double> psi(27),nodal(points.size());
+  std::vector<std::vector<double>> hexCoordinates(3,std::vector<double>(27)), coordinates(3,std::vector<double>(points.size()));
+  std::vector<std::array<long double,5>> hexMoments(56);
+  CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad> rule(shape,5,"legendre");
+  rule.SetSpatialFallback(true,50000);
+  unsigned fixed = 0, predicted = 0;
+  if(benchmark) std::cout << "element,nodes,axis,work,forecast,fixed_fibers,volume_points,ms\n";
+  for(unsigned element : recordedElements) {
+    ReadRecordedHex(input,element,psi,hexCoordinates,hexMoments);
+    for(unsigned component = 0; component < 4; ++component) {
+      const CutFemLevelSetData source(HEX,component == 0 ? psi : hexCoordinates[component-1]);
+      std::vector<double>& target = component == 0 ? nodal : coordinates[component-1];
+      for(unsigned n = 0; n < points.size(); ++n) target[n] = source.Evaluate({points[n][0],points[n][1],points[n][2]});
+    }
+    for(FEOrder family : {FIRST,SERENDIPITY,SECOND}) {
+      const unsigned count = CutFemLevelSetData::NodalCount(shape,family);
+      const std::vector<double> cut(nodal.begin(),nodal.begin()+count);
+      std::vector<double> volume,tangent;
+      std::vector<std::vector<double>> normals;
+      const unsigned long long warnings = FELevelSetMoments::QuadratureWarningCount();
+      const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+      rule.GetTangentialAndNormalSurfaceWeightsFromNodalGeometry(cut,coordinates,volume,tangent,normals,1e-8,1e-8);
+      const double ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+      const FELevelSetMoments::SpatialFallbackWork& work = rule.GetLastSpatialFallbackWork();
+      if(work.evaluations > 50000 || work.fixedFibers != (work.usedFixedRule ? 49152U : 0U) || work.volumePoints%64 || normals.size() != 3 || warnings != FELevelSetMoments::QuadratureWarningCount()) throw std::runtime_error("Incomplete bounded spatial replay at element "+std::to_string(element));
+      for(const std::vector<double>* weights : {&volume,&tangent,&normals[0],&normals[1],&normals[2]}) {
+        if(weights->size() != rule.GetGaussQuadraturePointNumber()) throw std::runtime_error("Incomplete fitted spatial weights.");
+        for(double weight : *weights) if(!std::isfinite(weight)) throw std::runtime_error("Nonfinite spatial replay weight.");
+      }
+      fixed += work.usedFixedRule;
+      predicted += work.usedFixedRule && work.evaluations < 50000 && work.projectedWork > 50000;
+      if(benchmark) std::cout << element << ',' << count << ',' << work.axis << ',' << work.evaluations << ',' << work.projectedWork << ',' << work.fixedFibers << ',' << work.volumePoints << ',' << ms << '\n';
+    }
+  }
+  if(fixed == 0 || fixed == 3*recordedElements.size() || predicted == 0) throw std::runtime_error("Spatial replay did not exercise adaptive success and forecast-based fallback.");
 }

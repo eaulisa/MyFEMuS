@@ -329,7 +329,7 @@ public:
   }
 
   static void GraphSample(LineGraphContext& context, const OuterIntervalPoint& point, const std::vector<unsigned char>& active, std::vector<long double>& values, std::vector<long double>& errors, long double absoluteH, long double absoluteD, long double relative) {
-    HexAdaptiveBudget::Charge();
+    SpatialAdaptiveBudget::Charge();
     ++*context.evaluations;
     ++Statistics().fastSamples;
     const unsigned count = (context.degree+1U)*(context.degree+2U)/2U;

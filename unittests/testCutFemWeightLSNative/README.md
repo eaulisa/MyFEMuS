@@ -17,3 +17,5 @@ The three capped replays use `--benchmark-capped-hex-elements` with the same fix
 The previous primitive-interface suite remains in `old/` alongside the implementation archived under `src/quadrature/cutfem_ls/old/`.
 
 Use `--test-fixed-hex-elements` with the same fixtures to exercise the zero-budget path and `--benchmark-curved-nodal-families` to time all 17 families on the distorted mapping.
+
+Use `--test-spatial-fallback tet|wedge` for the bounded and fixed 3D rules at all three orders, including tilted and curved cuts, two interfaces, boundary and enclosed components, affine and distorted coordinates. `--benchmark-spatial-fallback tet|wedge` reports per-weight errors against independent vertical graph integration, work and time. Passing `data/hex27_degree5.txt` after the shape replays the 49 recorded cube fields at the native simplex or prism nodes and checks finite weights and the 50,000-evaluation policy at every order.

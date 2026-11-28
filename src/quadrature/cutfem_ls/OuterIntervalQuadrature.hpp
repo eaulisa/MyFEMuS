@@ -7,7 +7,7 @@
 
 namespace FELevelSetMoments {
 
-struct HexFallbackWork {
+struct SpatialFallbackWork {
   unsigned axis = 3;
   unsigned evaluations = 0;
   double projectedWork = 0;
@@ -16,34 +16,36 @@ struct HexFallbackWork {
   unsigned volumePoints = 0;
 };
 
-struct HexAdaptiveLimitReached {};
+struct HexFallbackWork : SpatialFallbackWork {};
 
-class HexAdaptiveBudget {
+struct SpatialAdaptiveLimitReached {};
+
+class SpatialAdaptiveBudget {
 public:
-  HexAdaptiveBudget(HexFallbackWork& result, unsigned maximum) : work(result), limit(maximum), previous(Active()) { Active() = this; }
-  ~HexAdaptiveBudget() { Active() = previous; }
-  HexAdaptiveBudget(const HexAdaptiveBudget&) = delete;
-  HexAdaptiveBudget& operator=(const HexAdaptiveBudget&) = delete;
+  SpatialAdaptiveBudget(SpatialFallbackWork& result, unsigned maximum) : work(result), limit(maximum), previous(Active()) { Active() = this; }
+  ~SpatialAdaptiveBudget() { Active() = previous; }
+  SpatialAdaptiveBudget(const SpatialAdaptiveBudget&) = delete;
+  SpatialAdaptiveBudget& operator=(const SpatialAdaptiveBudget&) = delete;
 
   static void Charge() {
-    HexAdaptiveBudget* budget = Active();
+    SpatialAdaptiveBudget* budget = Active();
     if(budget == nullptr) return;
     unsigned& used = budget->work.evaluations;
-    if(used == budget->limit) throw HexAdaptiveLimitReached();
+    if(used == budget->limit) throw SpatialAdaptiveLimitReached();
     ++used;
   }
 
-  static HexAdaptiveBudget*& Active() { static thread_local HexAdaptiveBudget* budget = nullptr; return budget; }
+  static SpatialAdaptiveBudget*& Active() { static thread_local SpatialAdaptiveBudget* budget = nullptr; return budget; }
   unsigned Used() const { return work.evaluations; }
   unsigned& Axis() { return work.axis; }
   void CheckRemaining(double remaining) {
     const double estimate = Used()+remaining;
-    if(estimate > limit) { work.projectedWork = estimate; throw HexAdaptiveLimitReached(); }
+    if(estimate > limit) { work.projectedWork = estimate; throw SpatialAdaptiveLimitReached(); }
   }
 private:
-  HexFallbackWork& work;
+  SpatialFallbackWork& work;
   const unsigned limit;
-  HexAdaptiveBudget* previous;
+  SpatialAdaptiveBudget* previous;
 };
 
 class OuterQuadratureResolutionError : public std::runtime_error {
@@ -97,7 +99,7 @@ struct OuterWorkForecast {
   std::array<unsigned,3> pendingSlices = {};
   std::array<unsigned,3> sampledSlices = {};
   std::array<unsigned long long,3> sampledWork = {};
-  HexAdaptiveBudget* hex = nullptr;
+  SpatialAdaptiveBudget* budget = nullptr;
   unsigned observedSlices = 0;
   unsigned long long observedWork = 0;
 
@@ -107,7 +109,7 @@ struct OuterWorkForecast {
     ++observedSlices;
     if(observedSlices < 8) return;
     const double rate = static_cast<double>(observedWork)/observedSlices;
-    hex->CheckRemaining((remainingPanelSlices+PendingSlices())*rate+pendingSiblingWork);
+    budget->CheckRemaining((remainingPanelSlices+PendingSlices())*rate+pendingSiblingWork);
   }
 
   static unsigned RuleType(const OuterInterval& interval, bool logarithmic) { return logarithmic ? 2U : static_cast<unsigned>(interval.mapping != 0); }
@@ -282,9 +284,9 @@ public:
       value.clear();
       error.clear();
       ++Statistics(dimension).samples;
-      const unsigned paid = forecast == nullptr ? 0 : forecast->hex->Used();
+      const unsigned paid = forecast == nullptr ? 0 : forecast->budget->Used();
       sample(context,point,active,value,error,sampleAbsoluteH,sampleAbsoluteD,relative);
-      if(forecast != nullptr) forecast->ObserveSlice(forecast->hex->Used()-paid,--remainingSlices,pendingSiblingWork);
+      if(forecast != nullptr) forecast->ObserveSlice(forecast->budget->Used()-paid,--remainingSlices,pendingSiblingWork);
       if(precisionCheck) {
         OuterIntervalPoint adjacent = point;
         adjacent.precisionProbe = true;
@@ -379,7 +381,7 @@ public:
           shared->Read(degree,block,active,values,errors);
           if(childAccuracy) shared->blocks = blocks;
         }
-        else childAccuracy = Panel(primary,context,sample,interval,left,right,active,absoluteH,absoluteD,relative,maximumEvaluations,evaluations,dimension,false,logarithmic && !budgetLimited,values,errors,forecast != nullptr && forecast->hex != nullptr ? forecast : nullptr,pendingSiblingWork);
+        else childAccuracy = Panel(primary,context,sample,interval,left,right,active,absoluteH,absoluteD,relative,maximumEvaluations,evaluations,dimension,false,logarithmic && !budgetLimited,values,errors,forecast != nullptr && forecast->budget != nullptr ? forecast : nullptr,pendingSiblingWork);
         if(forecast != nullptr && childAccuracy && !budgetLimited) {
           forecast->sampledWork[ruleType] += evaluations-panelStart;
           forecast->sampledSlices[ruleType] += panelSlices;
@@ -433,7 +435,7 @@ public:
     if(forecast != nullptr) {
       const unsigned panelWork = evaluations-panelStart;
       rightWork = static_cast<double>(panelWork)*selected.kronrod/panelSlices;
-      if(forecast->hex != nullptr) forecast->hex->CheckRemaining(panelWork+rightWork+pendingSiblingWork+forecast->PendingWork());
+      if(forecast->budget != nullptr) forecast->budget->CheckRemaining(panelWork+rightWork+pendingSiblingWork+forecast->PendingWork());
       else if(panelWork+rightWork+pendingSiblingWork+forecast->PendingWork() > maximumEvaluations-evaluations) {
         ++Statistics(dimension).predictedBudgetRetries;
         throw PredictedBudgetExhaustion();

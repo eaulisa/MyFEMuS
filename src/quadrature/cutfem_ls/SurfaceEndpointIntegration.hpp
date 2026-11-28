@@ -198,7 +198,7 @@ public:
     SurfaceEndpointData& data = *context.data;
     const SurfaceEndpointDomain& cell = *context.cell;
     const unsigned outer = context.outer, count = data.powers.size();
-    HexAdaptiveBudget::Charge();
+    SpatialAdaptiveBudget::Charge();
     ++data.evaluations;
     ++Statistics().outerSamples;
     unsigned first, second;
@@ -294,7 +294,7 @@ public:
     const std::vector<unsigned char> active = data.requested;
     const int phase = Phase(data);
     if(phase != 0) { if(phase > 0) Full(data,cell,total,totalErrors,active); ++data.accepted; return; }
-    HexAdaptiveBudget* bounded = HexAdaptiveBudget::Active();
+    SpatialAdaptiveBudget* bounded = SpatialAdaptiveBudget::Active();
     unsigned preferred = data.preferredOuter;
     const bool chooseShared = preferred == 3 && cell.shared != nullptr && cell.shared->surfaceBlocks != 0;
     if(chooseShared) {
@@ -390,7 +390,7 @@ public:
           const std::vector<EndpointProjectionEvent>& events = data.projection->Events(*data.prepared,outer,inner < 3 ? inner : data.preferredInner,inner < 3,Statistics().criticalSearches,Statistics().eventBuilds);
           const long double budget = data.domainVolume/(events.size()-1U);
           OuterWorkForecast forecast;
-          forecast.hex = bounded;
+          forecast.budget = bounded;
           std::vector<std::pair<OuterInterval,long double>> intervals;
           if(forecastEnabled) intervals.reserve(events.size());
           for(unsigned n = 1; n < events.size(); ++n) {
@@ -417,9 +417,9 @@ public:
       }
       // A prediction defers the axis once so it can finish if every alternative fails.
       catch(const PredictedBudgetExhaustion&) { axes.push_back(outer); }
-      catch(const QuadratureAccuracyRetry& error) { if(bounded != nullptr) throw HexAdaptiveLimitReached(); failure = std::runtime_error(error.what()); accuracyFailure = true; if(accuracyOuter >= 3) accuracyOuter = outer; }
-      catch(const OuterQuadratureResolutionError& error) { if(bounded != nullptr) throw HexAdaptiveLimitReached(); failure = std::runtime_error(error.what()); accuracyFailure = true; if(accuracyOuter >= 3) accuracyOuter = outer; }
-      catch(const std::runtime_error& error) { if(bounded != nullptr) throw HexAdaptiveLimitReached(); failure = std::runtime_error(error.what()); if(!hasAlternative && data.RemainingEvaluations() == 0 && !available && !accuracyFailure) throw; }
+      catch(const QuadratureAccuracyRetry& error) { if(bounded != nullptr) throw SpatialAdaptiveLimitReached(); failure = std::runtime_error(error.what()); accuracyFailure = true; if(accuracyOuter >= 3) accuracyOuter = outer; }
+      catch(const OuterQuadratureResolutionError& error) { if(bounded != nullptr) throw SpatialAdaptiveLimitReached(); failure = std::runtime_error(error.what()); accuracyFailure = true; if(accuracyOuter >= 3) accuracyOuter = outer; }
+      catch(const std::runtime_error& error) { if(bounded != nullptr) throw SpatialAdaptiveLimitReached(); failure = std::runtime_error(error.what()); if(!hasAlternative && data.RemainingEvaluations() == 0 && !available && !accuracyFailure) throw; }
     }
     if(accuracyFailure && !data.retainUncertified) {
       const unsigned previousOuter = data.preferredOuter;

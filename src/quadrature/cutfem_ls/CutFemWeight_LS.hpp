@@ -12,7 +12,7 @@
 #include <type_traits>
 #include "CutFemLevelSetData.hpp"
 #include "CutFemPreparedMoments.hpp"
-#include "FixedHexSurfaceQuadrature.hpp"
+#include "FixedSpatialSurfaceQuadrature.hpp"
 
 
 namespace boost {
@@ -39,15 +39,19 @@ class CutFemWeight_LS {
       BuildMomentToWeight();
     }
 
-    void SetHexFallback(bool enabled, unsigned maxAdaptiveEvaluations = 50000) {
-      if(_hexFallbackEnabled == enabled && _hexAdaptiveLimit == maxAdaptiveEvaluations) return;
-      _hexFallbackEnabled = enabled;
-      _hexAdaptiveLimit = maxAdaptiveEvaluations;
-      _lastHexFallbackWork = {};
+    void SetSpatialFallback(bool enabled, unsigned maxAdaptiveEvaluations = 50000) {
+      if(_dim != 3 || (_spatialFallbackEnabled == enabled && _spatialAdaptiveLimit == maxAdaptiveEvaluations)) return;
+      _spatialFallbackEnabled = enabled;
+      _spatialAdaptiveLimit = maxAdaptiveEvaluations;
+      _lastFallbackWork = {};
       ClearCache();
     }
 
-    const FELevelSetMoments::HexFallbackWork& GetLastHexFallbackWork() const { return _lastHexFallbackWork; }
+    const FELevelSetMoments::SpatialFallbackWork& GetLastSpatialFallbackWork() const { return _lastFallbackWork; }
+
+    void SetHexFallback(bool enabled, unsigned maxAdaptiveEvaluations = 50000) { if(_geomElemType == HEX) SetSpatialFallback(enabled,maxAdaptiveEvaluations); }
+
+    const FELevelSetMoments::HexFallbackWork& GetLastHexFallbackWork() const { return _lastFallbackWork; }
 
     void SetIntegrationDirection(const unsigned direction) {
       const unsigned maximum = _geomElemType == LINE ? 1U : (_geomElemType == QUAD ? 2U : (_geomElemType == TRI ? 3U : (_geomElemType == TET ? 4U : 6U)));
@@ -76,7 +80,7 @@ class CutFemWeight_LS {
     }
 
     void ClearCache() {
-      _cachedFixedHex = false;
+      _cachedFixedSpatial = false;
       _nodalWeightCacheValid = false;
       _nodalValues.clear();
       _nodalGeometryCoordinates.clear();
@@ -198,13 +202,13 @@ class CutFemWeight_LS {
       if(_dim != 3) throw std::invalid_argument("Three normal surface weights require a three-dimensional element.");
       if(&positive == tangential) throw std::invalid_argument("Volume and tangential weights require distinct output vectors.");
       for(const std::vector<TypeIO>& component : normals) if(&component == &positive || &component == tangential) throw std::invalid_argument("Volume, tangential and normal weights require distinct output vectors.");
-      if(_hexFallbackEnabled && _geomElemType == HEX) { GetBoundedHexWeights(data,coordinates,positive,tangential,&normals,absolute,relative,rules); return; }
+      if(_spatialFallbackEnabled) { GetBoundedSpatialWeights(data,coordinates,positive,tangential,&normals,absolute,relative,rules); return; }
       GetAdaptiveSurfaceComponents(data,coordinates,positive,tangential,&normals,absolute,relative,rules);
     }
 
     void GetAdaptiveSurfaceComponents(const CutFemLevelSetData& data, const std::vector<std::vector<double>>& coordinates, std::vector<TypeIO>& positive, std::vector<TypeIO>* tangential, std::vector<std::vector<TypeIO>>* normals, double absolute, double relative, const FELevelSetMoments::OuterQuadratureRules& rules) {
       FELevelSetMoments::SharedSurfaceSlices shared;
-      if((_geomElemType == HEX || data.GetNodalValues().size() < CutFemLevelSetData::NodalCount(_geomElemType,SECOND)) && _integrationDirection == 0) for(int component = tangential == nullptr ? 0 : -1; component < (normals == nullptr ? 0 : 3); ++component) shared.surfaceBlocks |= 1U<<(component+2);
+      if(_integrationDirection == 0 && (_spatialFallbackEnabled || _geomElemType == HEX || data.GetNodalValues().size() < CutFemLevelSetData::NodalCount(_geomElemType,SECOND))) for(int component = tangential == nullptr ? 0 : -1; component < (normals == nullptr ? 0 : 3); ++component) shared.surfaceBlocks |= 1U<<(component+2);
       std::vector<TypeIO> resultPositive, resultTangential;
       std::vector<std::vector<TypeIO>> resultNormals(normals == nullptr ? 0 : 3);
       if(tangential != nullptr) GetPreparedWeightPair(data,resultPositive,resultTangential,absolute,relative,true,rules,&coordinates,true,-1,&shared);
@@ -214,9 +218,9 @@ class CutFemWeight_LS {
       if(normals != nullptr) normals->swap(resultNormals);
     }
 
-    template<unsigned blocks> void FitFixedHexWeights(const CutFemLevelSetData& data, const std::vector<std::vector<double>>& coordinates, double absolute, double relative, bool reusePositive) {
+    template<unsigned blocks> void FitFixedSpatialWeights(const CutFemLevelSetData& data, const std::vector<std::vector<double>>& coordinates, double absolute, double relative, bool reusePositive) {
       std::vector<std::array<long double,blocks>> moments;
-      FELevelSetMoments::FixedHexSurfaceQuadrature::Integrate<blocks>(data,coordinates,_qM,_preparedWorkspace,moments,_lastHexFallbackWork,_hexFallbackPowers,!reusePositive);
+      FELevelSetMoments::FixedSpatialSurfaceQuadrature::Integrate<blocks>(data,coordinates,_qM,_preparedWorkspace,moments,_lastFallbackWork,_fixedPowers,!reusePositive);
       if(!reusePositive) for(unsigned n = 0; n < _L; ++n) _fPair(n,0) = static_cast<TypeA>(moments[n][0]);
       for(unsigned component = 1; component < blocks; ++component) {
         for(unsigned n = 0; n < _L; ++n) _fPair(n,1) = static_cast<TypeA>(moments[n][component]);
@@ -229,19 +233,19 @@ class CutFemWeight_LS {
       _haveIntegratedMoments = true;
     }
 
-    void GetBoundedHexWeights(const CutFemLevelSetData& data, const std::vector<std::vector<double>>& coordinates, std::vector<TypeIO>& positive, std::vector<TypeIO>* tangential, std::vector<std::vector<TypeIO>>* normals, double absolute, double relative, const FELevelSetMoments::OuterQuadratureRules& rules) {
-      if(data.GetGeometry() != HEX || data.GetDimension() != 3 || data.GetRootDimension() != 3 || data.GetNodalValues().empty()) throw std::invalid_argument("Bounded HEX weights require a native nodal HEX record.");
-      _lastHexFallbackWork = {};
-      const bool sameFixed = _cachedFixedHex && SameNodalInput(data.GetNodalValues(),&coordinates,absolute,relative,rules);
+    void GetBoundedSpatialWeights(const CutFemLevelSetData& data, const std::vector<std::vector<double>>& coordinates, std::vector<TypeIO>& positive, std::vector<TypeIO>* tangential, std::vector<std::vector<TypeIO>>* normals, double absolute, double relative, const FELevelSetMoments::OuterQuadratureRules& rules) {
+      if(data.GetGeometry() != _geomElemType || data.GetDimension() != 3 || data.GetRootDimension() != 3 || data.GetNodalValues().empty()) throw std::invalid_argument("Bounded spatial weights require the matching native 3D nodal record.");
+      _lastFallbackWork = {};
+      const bool sameFixed = _cachedFixedSpatial && SameNodalInput(data.GetNodalValues(),&coordinates,absolute,relative,rules);
       if(!sameFixed) {
-        if(_cachedFixedHex) ClearCache();
-        FELevelSetMoments::HexAdaptiveBudget budget(_lastHexFallbackWork,_hexAdaptiveLimit);
+        if(_cachedFixedSpatial) ClearCache();
+        FELevelSetMoments::SpatialAdaptiveBudget budget(_lastFallbackWork,_spatialAdaptiveLimit);
         try {
           FELevelSetMoments::QuadratureAccuracyRetryScope scope(true);
           GetAdaptiveSurfaceComponents(data,coordinates,positive,tangential,normals,absolute,relative,rules);
           return;
         }
-        catch(const FELevelSetMoments::HexAdaptiveLimitReached&) {}
+        catch(const FELevelSetMoments::SpatialAdaptiveLimitReached&) {}
         catch(const FELevelSetMoments::QuadratureAccuracyRetry&) {}
         ClearCache();
         _haveIntegratedMoments = false;
@@ -251,14 +255,14 @@ class CutFemWeight_LS {
       if(needTangential || needNormals) {
         _nodalWeightCacheValid = false;
         _haveIntegratedMoments = false;
-        if(needTangential && needNormals) FitFixedHexWeights<5>(data,coordinates,absolute,relative,sameFixed);
-        else if(needNormals) FitFixedHexWeights<4>(data,coordinates,absolute,relative,sameFixed);
-        else FitFixedHexWeights<2>(data,coordinates,absolute,relative,sameFixed);
+        if(needTangential && needNormals) FitFixedSpatialWeights<5>(data,coordinates,absolute,relative,sameFixed);
+        else if(needNormals) FitFixedSpatialWeights<4>(data,coordinates,absolute,relative,sameFixed);
+        else FitFixedSpatialWeights<2>(data,coordinates,absolute,relative,sameFixed);
         if(!sameFixed) StoreNodalInput(data.GetNodalValues(),&coordinates,absolute,relative,rules);
-        _cachedFixedHex = true;
+        _cachedFixedSpatial = true;
         _nodalWeightCacheValid = true;
       }
-      _lastHexFallbackWork.usedFixedRule = true;
+      _lastFallbackWork.usedFixedRule = true;
       positive = _nodalPositiveWeight;
       if(tangential != nullptr) *tangential = _nodalDeltaWeightCache[2];
       if(normals != nullptr) normals->assign(_nodalDeltaWeightCache.begin()+3,_nodalDeltaWeightCache.end());
@@ -381,12 +385,12 @@ class CutFemWeight_LS {
       rules.Validate();
       if(&positiveWeight == &deltaWeight) throw std::invalid_argument("Heaviside and delta weights require distinct output vectors.");
       if(!(absoluteTolerance > 0.) || !(relativeTolerance >= 0.) || !std::isfinite(absoluteTolerance) || !std::isfinite(relativeTolerance)) throw std::invalid_argument("Invalid nodal integration tolerance.");
-      if(_hexFallbackEnabled && _geomElemType == HEX && inverseSurface && shared == nullptr && geometryCoordinates != nullptr) {
-        if(_activePreparedData == nullptr) _preparedData.Reset(HEX,nodalValues,_maximumCertificationDepth);
-        GetBoundedHexWeights(_activePreparedData == nullptr ? _preparedData : *_activePreparedData,*geometryCoordinates,positiveWeight,&deltaWeight,nullptr,absoluteTolerance,relativeTolerance,rules);
+      if(_spatialFallbackEnabled && inverseSurface && shared == nullptr && geometryCoordinates != nullptr) {
+        if(_activePreparedData == nullptr) _preparedData.Reset(_geomElemType,nodalValues,_maximumCertificationDepth);
+        GetBoundedSpatialWeights(_activePreparedData == nullptr ? _preparedData : *_activePreparedData,*geometryCoordinates,positiveWeight,&deltaWeight,nullptr,absoluteTolerance,relativeTolerance,rules);
         return;
       }
-      if(_cachedFixedHex) ClearCache();
+      if(_cachedFixedSpatial) ClearCache();
       FELevelSetMoments::SharedSurfaceSlices localPair;
       if(shared == nullptr && inverseSurface && normalComponent == -1 && _dim == 3 && (_geomElemType == HEX || nodalValues.size() < CutFemLevelSetData::NodalCount(_geomElemType,SECOND)) && _integrationDirection == 0) {
         localPair.surfaceBlocks = 2U;
@@ -559,10 +563,10 @@ class CutFemWeight_LS {
     bool _haveIntegratedMoments = false;
     FELevelSetMoments::PreparedMomentWorkspace _preparedWorkspace;
     unsigned _maximumCertificationDepth = 1;
-    bool _hexFallbackEnabled = false, _cachedFixedHex = false;
-    unsigned _hexAdaptiveLimit = 50000;
-    FELevelSetMoments::HexFallbackWork _lastHexFallbackWork;
-    std::vector<long double> _hexFallbackPowers;
+    bool _spatialFallbackEnabled = false, _cachedFixedSpatial = false;
+    unsigned _spatialAdaptiveLimit = 50000;
+    FELevelSetMoments::HexFallbackWork _lastFallbackWork;
+    std::vector<long double> _fixedPowers;
 
     const GeomElType _geomElemType;
     const unsigned _qM;
