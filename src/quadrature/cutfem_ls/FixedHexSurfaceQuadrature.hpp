@@ -28,7 +28,18 @@ class FixedHexSurfaceQuadrature {
     }
   }
 
-  template<unsigned blocks> static bool Fiber(SurfaceSlice& slice, unsigned axis, unsigned localAxis, long double transverse, long double measureScale, const std::array<const long double*,3>& plane, std::vector<long double>& point, std::vector<long double>& volume, std::vector<std::array<long double,blocks>>& line, HexFallbackWork& work, bool computeVolume) {
+  static PhysicalSurfaceMetric AffineMetric(const std::array<long double,9>& cofactor, const std::array<long double,3>& gradient) {
+    PhysicalSurfaceMetric metric;
+    for(unsigned component = 0; component < 3; ++component) {
+      const long double* row = cofactor.data()+3*component;
+      metric.gradient[component] = row[0]*gradient[0]+row[1]*gradient[1]+row[2]*gradient[2];
+    }
+    metric.norm = std::hypot(std::hypot(metric.gradient[0],metric.gradient[1]),metric.gradient[2]);
+    if(!(metric.norm > 0) || !std::isfinite(metric.norm)) throw std::domain_error("A local fiber has no regular surface metric.");
+    return metric;
+  }
+
+  template<unsigned blocks> static bool Fiber(SurfaceSlice& slice, unsigned axis, unsigned localAxis, long double transverse, long double measureScale, const std::array<const long double*,3>& plane, const std::array<long double,9>* constantCofactor, std::vector<long double>& point, std::vector<long double>& volume, std::vector<std::array<long double,blocks>>& line, HexFallbackWork& work, bool computeVolume) {
     CutFemLevelSetData::LineAnalysis cut;
     slice.field.AnalyzeLocalFiber(localAxis,transverse,cut);
     if(cut.identicallyZero) { cut.positiveIntervalCount = 1; cut.positiveIntervals[0] = {0,1}; }
@@ -53,9 +64,9 @@ class FixedHexSurfaceQuadrature {
       point[localAxis] = root.coordinate;
       std::array<long double,3> gradient;
       slice.field.GetRootGradient(point,gradient);
+      const PhysicalSurfaceMetric metric = constantCofactor ? AffineMetric(*constantCofactor,gradient) : slice.plane.EvaluateMetric(localAxis == 0 ? 2U : 1U,transverse,root.coordinate);
       gradient[axis] = root.derivative;
       const long double squared = gradient[0]*gradient[0]+gradient[1]*gradient[1]+gradient[2]*gradient[2];
-      const PhysicalSurfaceMetric metric = slice.plane.EvaluateMetric(localAxis == 0 ? 2U : 1U,transverse,root.coordinate);
       // The three charts form a partition of unity with weights (d_i G)^2 / |grad G|^2.
       const long double factor = (root.boundary == 0 ? 1.0L : 0.5L)*std::abs(root.derivative)/squared/metric.norm;
       long double power = 1;
@@ -76,7 +87,8 @@ public:
     const LineIntegration::FullStripRule& rule = TransverseRule();
     const unsigned size = degree+1;
     const long double measureScale = field.GetUnitToReferenceMeasureScale();
-    PrepareMetric(field,coordinates,workspace);
+    PrepareMetric(field,coordinates,workspace,false);
+    const std::array<long double,9>* constantCofactor = workspace.affineGeometry ? &workspace.constantCofactor : nullptr;
     moments.assign(size*(size+1)*(size+2)/6,{});
     std::vector<std::array<long double,blocks>> line(size), layer(size*size);
     std::vector<long double> point(2), volume(size);
@@ -94,14 +106,16 @@ public:
       const unsigned localAxis = axis < middle ? 0 : 1;
       for(unsigned i = 0; i < rule.points.size(); ++i) {
         field.Restrict(outer,rule.points[i],slice.field,true);
-        field.RestrictComponents(outer,rule.points[i],workspace.metricDegree,workspace.metric,slice.metric);
-        slice.plane.Bind(slice.field,field.GetNormalizationScale(),true,true,-1,&slice.metric,workspace.metricDegree,nullptr);
+        if(!constantCofactor) {
+          field.RestrictComponents(outer,rule.points[i],workspace.metricDegree,workspace.metric,slice.metric);
+          slice.plane.Bind(slice.field,field.GetNormalizationScale(),true,true,-1,&slice.metric,workspace.metricDegree,nullptr);
+        }
         std::array<const long double*,3> plane;
         if(computeVolume) for(unsigned d = 0; d < 3; ++d) plane[d] = slice.field.GetRootDerivativeCoefficients(d).data();
         std::fill(layer.begin(),layer.end(),std::array<long double,blocks>{});
         for(unsigned j = 0; j < rule.points.size(); ++j) {
           ++work.fixedFibers;
-          if(!Fiber<blocks>(slice,axis,localAxis,rule.points[j],measureScale,plane,point,volume,line,work,computeVolume)) continue;
+          if(!Fiber<blocks>(slice,axis,localAxis,rule.points[j],measureScale,plane,constantCofactor,point,volume,line,work,computeVolume)) continue;
           for(unsigned b = 0; b < size; ++b) for(unsigned c = 0; c < size-b; ++c) for(unsigned w = 0; w < blocks; ++w) layer[b*size+c][w] += powers[j*size+b]*line[c][w];
         }
         std::array<unsigned,3> exponents;

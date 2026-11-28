@@ -112,8 +112,9 @@ inline void PrepareGeometry(const CutFemLevelSetData& data, const std::vector<st
   if(affine) ++workspace.statistics.affineGeometryPreparations;
 }
 
-inline void PrepareMetric(const CutFemLevelSetData& data, const std::vector<std::vector<double>>& geometry, PreparedMomentWorkspace& workspace) {
+inline void PrepareMetric(const CutFemLevelSetData& data, const std::vector<std::vector<double>>& geometry, PreparedMomentWorkspace& workspace, bool prepareAffinePolynomial = true) {
   if(workspace.metricShape != data.GetGeometry() || workspace.metricGeometry != geometry) PrepareGeometry(data,geometry,workspace);
+  if(workspace.affineGeometry && !prepareAffinePolynomial) return;
   if(!data.GetNodalValues().empty() && workspace.metricNodes == data.GetNodalValues() && !workspace.metric.empty()) return;
   const unsigned dimension = data.GetDimension();
   if(workspace.affineGeometry) {

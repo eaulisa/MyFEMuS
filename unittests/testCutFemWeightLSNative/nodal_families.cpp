@@ -287,6 +287,29 @@ long double TimeWeights(CutFemWeight_LS<double,boost::multiprecision::cpp_bin_fl
   return std::chrono::duration<long double,std::milli>(std::chrono::steady_clock::now()-start).count();
 }
 
+void CheckFixedAffineHex(const femus::basis& basis, CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad>& rule) {
+  std::vector<double> nodal(basis._nc);
+  std::vector<std::vector<double>> geometry(3,std::vector<double>(basis._nc)), weights;
+  for(unsigned n = 0; n < nodal.size(); ++n) {
+    const long double x = UnitNode(basis,n,0), y = UnitNode(basis,n,1), z = UnitNode(basis,n,2);
+    nodal[n] = (x-0.5L)*(1+y);
+    geometry[0][n] = -2*y;
+    geometry[1][n] = x+y+2*z;
+    geometry[2][n] = z;
+  }
+  const unsigned long long preparations = rule.GetPreparedStatistics().affineGeometryPreparations;
+  Weights(rule,nodal,geometry,weights,1e-8);
+  Check(rule.GetLastHexFallbackWork().usedFixedRule && rule.GetPreparedStatistics().affineGeometryPreparations == preparations+1,"fixed sweeps share one affine geometry preparation");
+  // On x=1/2 the mapped gradient is (1+y)(1,2,-4) and the delta density is 1/(1+y).
+  const long double inverse = 1/std::sqrt(21.0L), normal = std::log(2.0L)*inverse;
+  const std::array<long double,5> expected = {0.5L,4*inverse,normal,2*normal,-4*normal};
+  for(unsigned component = 0; component < expected.size(); ++component) {
+    long double integral = 0;
+    for(unsigned gp = 0; gp < rule.GetGaussQuadraturePointNumber(); ++gp) integral += static_cast<long double>(rule.GetGaussWeightPointer()[gp])*weights[component][gp]/8;
+    CheckNear(integral,expected[component],1e-12L,"fixed weights on a rotated and sheared affine HEX");
+  }
+}
+
 }
 
 void TestFixedHexPolicy(unsigned nodes) {
@@ -294,6 +317,7 @@ void TestFixedHexPolicy(unsigned nodes) {
   const std::unique_ptr<femus::basis> basis = MakeBasis(HEX,family);
   CutFemWeight_LS<double,boost::multiprecision::cpp_bin_float_quad> rule(HEX,3,"legendre");
   rule.SetHexFallback(true,0);
+  CheckFixedAffineHex(*basis,rule);
   for(unsigned axis = 0; axis < 3; ++axis) {
     CheckAxisCut(HEX,family,*basis,rule,axis,family != FIRST && axis == 2 ? 2 : axis%2);
     const FELevelSetMoments::HexFallbackWork& work = rule.GetLastHexFallbackWork();
