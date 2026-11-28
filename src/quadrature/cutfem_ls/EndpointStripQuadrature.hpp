@@ -414,9 +414,7 @@ private:
       if(interval.signs.empty()) { if(interval.phase > 0) LineIntegration::FullStripMoments(degree,strip,interval.left,interval.right,values,errors,&data.parent,&data.requested); ++accepted; continue; }
       std::vector<unsigned char> active = data.requested;
       if(!computeDelta) std::fill(active.begin()+count,active.end(),0);
-      const unsigned leftExponent = interval.leftTangent || LineIntegration::NearEndpoint(data.coefficient,interval.left,1,interval.right-interval.left,data.prepared,data.order) ? 2U : 1U;
-      const unsigned rightExponent = interval.rightTangent || LineIntegration::NearEndpoint(data.coefficient,interval.right,-1,interval.right-interval.left,data.prepared,data.order) ? 2U : 1U;
-      const std::vector<OuterInterval> plan = OuterIntervalQuadrature::Plan(interval.left,interval.right,leftExponent,rightExponent,2,interval.leftTangent,interval.rightTangent);
+      const std::vector<OuterInterval> plan = LineIntegration::PlanEndpointIntervals(data.coefficient,interval.left,interval.right,interval.leftTangent,interval.rightTangent,data.prepared,data.order);
       for(unsigned part = 0; part < plan.size(); ++part) {
         EndpointCurveContext context;
         if(data.prepared != nullptr && data.prepared->endpoints != nullptr) {

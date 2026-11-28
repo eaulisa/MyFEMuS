@@ -286,11 +286,29 @@ public:
     return {shifted[0],shifted[1]};
   }
 
-  static bool NearEndpoint(const std::vector<std::vector<long double>>& coefficient, long double point, int inward, long double width, const PreparedPlane* prepared = nullptr, unsigned preparedOrder = 1) {
+  static bool NearEndpoint(const std::vector<std::vector<long double>>& coefficient, long double point, int inward, long double width, const PreparedPlane* prepared = nullptr, unsigned preparedOrder = 1, std::array<long double,2>* model = nullptr) {
     if((coefficient[0][2]+coefficient[1][2]*point)+coefficient[2][2]*(point*point) == 0) return false;
     const std::array<long double,2> discriminant = FiberDiscriminantAndDerivative(coefficient,point,prepared,preparedOrder);
     const long double value = discriminant[0], derivative = inward*discriminant[1];
-    return value >= 0 && derivative > 0 && value <= 0.25L*width*derivative;
+    if(!(value >= 0 && derivative > 0 && value <= 0.25L*width*derivative)) return false;
+    if(model != nullptr) *model = discriminant;
+    return true;
+  }
+
+  static std::vector<OuterInterval> PlanEndpointIntervals(const std::vector<std::vector<long double>>& coefficient, long double left, long double right, bool leftTangent, bool rightTangent, const PreparedPlane* prepared, unsigned order) {
+    std::array<long double,2> leftModel = {}, rightModel = {};
+    const unsigned leftExponent = leftTangent || NearEndpoint(coefficient,left,1,right-left,prepared,order,&leftModel) ? 2U : 1U;
+    const unsigned rightExponent = rightTangent || NearEndpoint(coefficient,right,-1,right-left,prepared,order,&rightModel) ? 2U : 1U;
+    std::vector<OuterInterval> plan = OuterIntervalQuadrature::Plan(left,right,leftExponent,rightExponent,2,leftTangent,rightTangent);
+    for(OuterInterval& part : plan) {
+      if(part.mapping == 0 || part.exactEndpoint) continue;
+      const std::array<long double,2>& model = part.mapping > 0 ? leftModel : rightModel;
+      if(model[0] == 0) continue;
+      const long double shift = model[0]/(part.delta*part.mapping*model[1]);
+      const long double root = std::sqrt(shift);
+      part.linearFraction = 2*root/(std::sqrt(1+shift)+root);
+    }
+    return plan;
   }
 
   static long double EndpointDerivative(const OuterInterval& interval, const LineIntegrationDiscriminant& discriminant, const OuterIntervalPoint& point) {
@@ -451,9 +469,7 @@ public:
         continue;
       }
       if(number != 1) throw std::runtime_error("The selected graph interval contains multiple roots.");
-      const unsigned leftExponent = leftTangency || NearEndpoint(coefficient,left,1,right-left,prepared,preparedOrder) ? 2U : 1U;
-      const unsigned rightExponent = rightTangency || NearEndpoint(coefficient,right,-1,right-left,prepared,preparedOrder) ? 2U : 1U;
-      const std::vector<OuterInterval> plan = OuterIntervalQuadrature::Plan(left,right,leftExponent,rightExponent,2,leftTangency,rightTangency);
+      const std::vector<OuterInterval> plan = PlanEndpointIntervals(coefficient,left,right,leftTangency,rightTangency,prepared,preparedOrder);
       for(unsigned part = 0; part < plan.size(); ++part) {
         LineGraphContext context;
         context.prepared = prepared;

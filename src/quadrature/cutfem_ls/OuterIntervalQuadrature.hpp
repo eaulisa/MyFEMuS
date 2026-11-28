@@ -90,6 +90,7 @@ struct OuterInterval {
   unsigned exponent = 1;
   bool exactEndpoint = true;
   bool logarithmic = false;
+  long double linearFraction = 0;
 };
 
 struct OuterWorkForecast {
@@ -182,8 +183,16 @@ public:
     return result;
   }
 
-  static OuterIntervalPoint Point(const OuterInterval& interval, long double parameter) {
+  static OuterIntervalPoint Point(const OuterInterval& interval, long double parameter, long double* parameterJacobian = nullptr) {
     OuterIntervalPoint result;
+    if(parameterJacobian != nullptr) *parameterJacobian = 1;
+    if(interval.linearFraction > 0) {
+      // The existing fold sampler uses t, where t² = c*s + (1-c)*s², and the quadrature weights absorb dt/ds.
+      const long double linear = interval.linearFraction;
+      const long double t = std::sqrt(parameter*std::fma(1-linear,parameter,linear));
+      if(parameterJacobian != nullptr) *parameterJacobian = std::fma(2*(1-linear),parameter,linear)/(2*t);
+      parameter = t;
+    }
     result.parameter = parameter;
     result.coordinate = parameter;
     if(interval.mapping != 0) {
@@ -236,7 +245,9 @@ public:
     const unsigned long long previousWarnings = QuadratureWarningCount();
     const long double middle = left+0.5L*(right-left);
     const long double half = 0.5L*(right-left);
-    const long double physicalWidth = interval.mapping == 0 ? right-left : interval.delta*(ReferencePower(right,interval.exponent)-ReferencePower(left,interval.exponent));
+    long double physicalWidth = right-left;
+    if(interval.linearFraction > 0) physicalWidth = interval.delta*(right-left)*(interval.linearFraction+(1-interval.linearFraction)*(right+left));
+    else if(interval.mapping != 0) physicalWidth = interval.delta*(ReferencePower(right,interval.exponent)-ReferencePower(left,interval.exponent));
     values.assign(active.size(),0);
     errors.assign(active.size(),0);
     std::vector<long double> low(active.size(),0);
@@ -261,8 +272,13 @@ public:
         weight = half*rule.weights[q];
         gaussWeight = q%2U == (rule.gauss%2U == 0 ? 1U : 0U) ? half*rule.gaussWeights[q/2U] : 0;
       }
-      const OuterIntervalPoint point = Point(interval,parameter);
+      long double parameterJacobian;
+      const OuterIntervalPoint point = Point(interval,parameter,&parameterJacobian);
       if(interval.mapping != 0 && point.coordinate == interval.endpoint) throw OuterQuadratureResolutionError("A transformed outer point collapsed onto its endpoint.");
+      if(interval.linearFraction > 0) {
+        weight *= parameterJacobian;
+        gaussWeight *= parameterJacobian;
+      }
       value.clear();
       error.clear();
       ++Statistics(dimension).samples;
