@@ -245,8 +245,12 @@ void CheckMetricCache(GeomElType shape, FEOrder family, const femus::basis& basi
     coordinates[0][changedNode] = std::nextafter(coordinates[0][changedNode],1.0e6);
     FELevelSetMoments::PrepareMetric(changed,coordinates,workspace);
     Check(workspace.statistics.geometryPreparations == preparations+1,"coordinate change invalidates cofactor");
+    Check(workspace.affineGeometry,"one-ULP coordinate noise is affine");
     if(mappingFamily == FIRST && (shape == TRI || shape == TET)) continue;
-    Check(!workspace.affineGeometry,"near-affine geometry retains its curvature");
+    preparations = workspace.statistics.geometryPreparations;
+    coordinates[0][changedNode] += 1.e-9;
+    FELevelSetMoments::PrepareMetric(changed,coordinates,workspace);
+    Check(!workspace.affineGeometry,"resolved geometry curvature keeps a varying cofactor");
     const std::vector<long double> point(dim,0.1875L);
     std::array<std::array<long double,3>,3> jacobian = {};
     for(unsigned d = 0; d < dim; ++d) for(unsigned axis = 0; axis < dim; ++axis) jacobian[d][axis] = ReferenceValue(*mapping,coordinates[d],point,axis);
@@ -262,6 +266,23 @@ void CheckMetricCache(GeomElType shape, FEOrder family, const femus::basis& basi
     }
     FELevelSetMoments::PrepareMetric(data,coordinates,workspace);
     Check(workspace.statistics.geometryPreparations == preparations+1,"curved cofactor survives a level-set change");
+  }
+}
+
+void TestAffineNodeTolerance() {
+  const std::vector<std::array<long double,3>>& nodes = CutFemLevelSetData::GetUnitReferenceNodes(HEX);
+  const CutFemLevelSetData data(HEX,std::vector<double>(nodes.size(),1));
+  FELevelSetMoments::PreparedMomentWorkspace workspace;
+  for(double scale : {1.0/1024,1024.0}) for(double offset : {std::ldexp(1.0,-41),std::ldexp(1.0,-39)}) {
+    std::vector<std::vector<double>> geometry(3,std::vector<double>(nodes.size()));
+    for(unsigned n = 0; n < nodes.size(); ++n) {
+      const long double thin = (nodes[n][2]+(n+1 == nodes.size() ? offset : 0))/256;
+      geometry[0][n] = scale*(2+nodes[n][0]-thin);
+      geometry[1][n] = scale*(1+nodes[n][1]);
+      geometry[2][n] = scale*(1+nodes[n][0]+thin);
+    }
+    FELevelSetMoments::PrepareGeometry(data,geometry,workspace);
+    Check(workspace.affineGeometry == (offset < 1.e-12),"affine tolerance follows the thin rotated axis at either scale");
   }
 }
 
@@ -365,7 +386,7 @@ void TestAxisCuts() {
 
 void TestNodalFamilies(bool benchmark) {
   std::mt19937 random(69829);
-  if(!benchmark) TestFittedRounding();
+  if(!benchmark) { TestFittedRounding(); TestAffineNodeTolerance(); }
   const char* shapes[6] = {"HEX","TET","WEDGE","QUAD","TRI","LINE"};
   if(benchmark) std::cout << "shape cut native_ms elevated_ms speedup\n";
   for(GeomElType shape : {LINE,TRI,QUAD,TET,WEDGE,HEX}) {

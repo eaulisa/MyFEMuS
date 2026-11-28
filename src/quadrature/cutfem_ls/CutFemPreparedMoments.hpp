@@ -74,35 +74,61 @@ inline void TrimMetric(unsigned dimension, std::vector<std::vector<long double>>
   degree = maximum;
 }
 
-inline void PrepareGeometry(const CutFemLevelSetData& data, const std::vector<std::vector<double>>& geometry, PreparedMomentWorkspace& workspace) {
-  const unsigned dimension = data.GetDimension();
-  bool affine = true;
+inline bool AffineSurfaceCofactor(GeomElType shape, const std::vector<std::vector<double>>& geometry, std::array<long double,9>& cofactor) {
+  const unsigned dimension = geometry.size();
+  const std::array<unsigned,3> vertices = {1,shape == QUAD || shape == HEX ? 3U : 2U,shape == HEX ? 4U : 3U};
+  const std::vector<std::array<long double,3>>& nodes = CutFemLevelSetData::GetUnitReferenceNodes(shape);
   std::array<std::array<long double,3>,3> jacobian = {};
-  std::vector<std::vector<long double>> coordinates(dimension);
-  for(unsigned physical = 0; physical < dimension; ++physical) {
-    std::vector<long double> centered(geometry[physical].size());
-    for(unsigned node = 0; node < centered.size(); ++node) centered[node] = static_cast<long double>(geometry[physical][node])-geometry[physical][0];
-    CutFemLevelSetData::ExpandNodalPolynomial(data.GetGeometry(),centered,coordinates[physical]);
-    for(unsigned n = 1; n < coordinates[physical].size(); ++n) {
-      if(coordinates[physical][n] == 0) continue;
-      if(n == 1) jacobian[physical][dimension-1] = coordinates[physical][n];
-      else if(n == 3) jacobian[physical][dimension-2] = coordinates[physical][n];
-      else if(dimension == 3 && n == 9) jacobian[physical][0] = coordinates[physical][n];
-      else affine = false;
-    }
-  }
-  if(affine && dimension == 2) workspace.constantCofactor = {jacobian[1][1],-jacobian[1][0],-jacobian[0][1],jacobian[0][0],0,0,0,0,0};
-  else if(affine) {
+  for(unsigned p = 0; p < dimension; ++p) for(unsigned d = 0; d < dimension; ++d) jacobian[p][d] = static_cast<long double>(geometry[p][vertices[d]])-geometry[p][0];
+  if(dimension == 2) cofactor = {jacobian[1][1],-jacobian[1][0],-jacobian[0][1],jacobian[0][0],0,0,0,0,0};
+  else {
     for(unsigned physical = 0; physical < 3; ++physical) for(unsigned reference = 0; reference < 3; ++reference) {
       const unsigned p = (physical+1)%3, q = (physical+2)%3, r = (reference+1)%3, t = (reference+2)%3;
-      workspace.constantCofactor[3*physical+reference] = std::fma(-jacobian[p][t],jacobian[q][r],jacobian[p][r]*jacobian[q][t]);
+      cofactor[3*physical+reference] = std::fma(-jacobian[p][t],jacobian[q][r],jacobian[p][r]*jacobian[q][t]);
     }
   }
-  else if(dimension == 3) SurfaceCofactor3D(coordinates,1,workspace.spatialCofactor);
+  long double determinant = 0;
+  for(unsigned p = 0; p < dimension; ++p) determinant += jacobian[p][0]*cofactor[dimension*p];
+  if(!std::isfinite(determinant)) return false;
+  // Bound the nodal displacement in unit coordinates using adj(J) times the physical residual.
+  const long double tolerance = 1.e-12L*std::abs(determinant);
+  for(unsigned n = 2; n < geometry[0].size(); ++n) {
+    if(n == vertices[1] || (dimension == 3 && n == vertices[2])) continue;
+    std::array<long double,3> residual = {};
+    for(unsigned p = 0; p < dimension; ++p) {
+      residual[p] = static_cast<long double>(geometry[p][n])-geometry[p][0];
+      for(unsigned d = 0; d < dimension; ++d) residual[p] -= jacobian[p][d]*nodes[n][d];
+    }
+    if(determinant == 0 && residual != std::array<long double,3>{}) return false;
+    for(unsigned d = 0; d < dimension; ++d) {
+      long double displacement = 0;
+      for(unsigned p = 0; p < dimension; ++p) displacement += cofactor[dimension*p+d]*residual[p];
+      if(!(std::abs(displacement) <= tolerance)) return false;
+    }
+  }
+  return true;
+}
+
+inline void PrepareGeometry(const CutFemLevelSetData& data, const std::vector<std::vector<double>>& geometry, PreparedMomentWorkspace& workspace) {
+  const unsigned dimension = data.GetDimension(), count = geometry.empty() ? 0U : geometry.front().size();
+  CutFemLevelSetData::NodalFamily(data.GetGeometry(),count);
+  ValidateSurfaceGeometryCoordinates(geometry,dimension,count);
+  std::array<long double,9> cofactor = {};
+  const bool affine = AffineSurfaceCofactor(data.GetGeometry(),geometry,cofactor);
+  if(affine) workspace.constantCofactor = cofactor;
   else {
-    std::vector<std::vector<std::vector<long double>>> planar(2,std::vector<std::vector<long double>>(3,std::vector<long double>(3)));
-    for(unsigned component = 0; component < 2; ++component) for(unsigned i = 0; i < 3; ++i) std::copy_n(coordinates[component].begin()+3*i,3,planar[component][i].begin());
-    SurfaceCofactor2D(planar,1,1,workspace.planarCofactor);
+    std::vector<std::vector<long double>> coordinates(dimension);
+    std::vector<long double> centered(count);
+    for(unsigned p = 0; p < dimension; ++p) {
+      for(unsigned n = 0; n < count; ++n) centered[n] = static_cast<long double>(geometry[p][n])-geometry[p][0];
+      CutFemLevelSetData::ExpandNodalPolynomial(data.GetGeometry(),centered,coordinates[p]);
+    }
+    if(dimension == 3) SurfaceCofactor3D(coordinates,1,workspace.spatialCofactor);
+    else {
+      std::vector<std::vector<std::vector<long double>>> planar(2,std::vector<std::vector<long double>>(3,std::vector<long double>(3)));
+      for(unsigned component = 0; component < 2; ++component) for(unsigned i = 0; i < 3; ++i) std::copy_n(coordinates[component].begin()+3*i,3,planar[component][i].begin());
+      SurfaceCofactor2D(planar,1,1,workspace.planarCofactor);
+    }
   }
   workspace.affineGeometry = affine;
   workspace.metricShape = data.GetGeometry();

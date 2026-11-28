@@ -423,6 +423,7 @@ class CutFemLevelSetData {
     long double EvaluateLocalFiberDiscriminant(unsigned axis, long double coordinate) const;
     void GetLocalShiftedFiberDiscriminant(unsigned axis, long double endpoint, std::array<long double,5>& coefficient) const;
     const std::vector<long double>& GetUnitPowerCoefficients() const;
+    static const std::vector<std::array<long double,3>>& GetUnitReferenceNodes(GeomElType geometry) { ValidateGeometry(geometry); return ReferenceNodes(geometry); }
     static void ExpandNodalPolynomial(GeomElType geometry, const std::vector<long double>& nodal, std::vector<long double>& coefficient) { ValidateGeometry(geometry); NodalFamily(geometry,nodal.size()); for(long double value : nodal) if(!std::isfinite(value)) throw std::invalid_argument("Nodal polynomial values must be finite."); ExpandUnit(geometry,nodal,coefficient); }
     long double GetUnitToReferenceMeasureScale() const;
     long double EvaluateFiberDiscriminant(unsigned axis, const std::vector<long double>& point) const;

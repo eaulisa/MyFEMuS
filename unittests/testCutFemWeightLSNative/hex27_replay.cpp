@@ -66,6 +66,7 @@ bool MeasureCappedHex(CutFemWeight_LS<double,boost::multiprecision::cpp_bin_floa
   else rule.GetTangentialSurfaceWeightsFromLevelSetData(field,coordinates,volume,tangent,1e-8,1e-8);
   const FELevelSetMoments::HexFallbackWork& work = rule.GetLastHexFallbackWork();
   const double ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+  if(rule.GetPreparedStatistics().affineGeometryPreparations != rule.GetPreparedStatistics().geometryPreparations) throw std::runtime_error("Expected an affine coordinate map for recorded HEX "+std::to_string(element));
   if(work.evaluations > 50000 || (work.evaluations > 0 && work.axis >= 3) || (work.projectedWork > 0 && (work.projectedWork <= 50000 || !work.usedFixedRule))) throw std::runtime_error("Invalid bounded HEX adaptive attempt.");
   if(work.fixedFibers != (work.usedFixedRule ? 49152U : 0U) || work.volumePoints%64 || (!work.usedFixedRule && work.volumePoints)) throw std::runtime_error("Invalid fixed HEX work count.");
   if(blocks == 5 && normals.size() != 3) throw std::runtime_error("Missing capped HEX normal weights.");
